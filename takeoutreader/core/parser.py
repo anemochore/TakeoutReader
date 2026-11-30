@@ -20,6 +20,7 @@ from email.parser import BytesParser
 from email.utils import parsedate_to_datetime
 from datetime import datetime
 from collections import Counter
+from contextlib import closing
 from typing import Any
 
 from takeoutreader.core.constants import (
@@ -66,7 +67,35 @@ def get_date(msg: mailbox.mboxMessage) -> tuple[str, str]:
                         return loc.strftime("%Y-%m-%d %H:%M:%S"), loc.strftime("%d/%m/%Y %H:%M")
                 except Exception:
                     pass
+    # Gmail Chat can store the only timestamp on the mbox separator.
+    envelope = (msg.get_unixfrom() or "").split(maxsplit=2)
+    if len(envelope) == 3 and envelope[0] == "From":
+        try:
+            dt = parsedate_to_datetime(envelope[2])
+            loc = datetime.fromtimestamp(dt.timestamp())
+            return loc.strftime("%Y-%m-%d %H:%M:%S"), loc.strftime("%d/%m/%Y %H:%M")
+        except (ValueError, TypeError, OverflowError, OSError):
+            pass
     return "0000-00-00", ""
+
+
+def _body_content(part):
+    """Unlabelled UTF-8 is common in Takeout's legacy Chat records."""
+    if part.get_content_maintype() == "text" and not part.get_content_charset():
+        payload = part.get_payload(decode=True)
+        if isinstance(payload, bytes):
+            try:
+                return payload.decode("utf-8")
+            except UnicodeDecodeError:
+                pass
+    return part.get_content()
+
+
+def _mbox_messages(path, parser):
+    with closing(mailbox.mbox(path, create=False)) as box:
+        for key in box.iterkeys():
+            with box.get_file(key, from_=True) as stream:
+                yield parser.parse(stream)
 
 
 def extract_body_text(msg: mailbox.mboxMessage) -> str:
@@ -90,19 +119,19 @@ def extract_body_text(msg: mailbox.mboxMessage) -> str:
                 continue  # it's an attachment, not the body
             if ct == "text/plain" and "attachment" not in disp and not text:
                 try:
-                    c = part.get_content()
+                    c = _body_content(part)
                     text = c if isinstance(c, str) else c.decode("utf-8", errors="replace")
                 except Exception:
                     pass
             elif ct == "text/html" and "attachment" not in disp and not html_body:
                 try:
-                    c = part.get_content()
+                    c = _body_content(part)
                     html_body = c if isinstance(c, str) else c.decode("utf-8", errors="replace")
                 except Exception:
                     pass
     else:
         try:
-            c = msg.get_content()
+            c = _body_content(msg)
             if isinstance(c, bytes):
                 c = c.decode("utf-8", errors="replace")
             if msg.get_content_type() == "text/html":
@@ -403,7 +432,7 @@ def parse_mbox(
     print()
 
     parser = BytesParser(policy=policy.default)
-    mbox = mailbox.mbox(mbox_path, factory=lambda f: parser.parse(f))
+    mbox = _mbox_messages(mbox_path, parser)
 
     start = time.time()
     mails_before = len(mails)
