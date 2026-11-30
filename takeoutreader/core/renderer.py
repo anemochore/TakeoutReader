@@ -73,11 +73,12 @@ def generate_output(mails: list[MailDict], output_dir: str) -> tuple[float, str]
         bodies.append(m.get("b", ""))
 
     # Escape < to prevent XSS via email content injected into JS
-    mails_json = json.dumps(mails_light, ensure_ascii=True, separators=(',', ':'))
+    mails_json = json.dumps(mails_light, ensure_ascii=False, separators=(',', ':'))
     mails_json = mails_json.replace("<", "\\u003C")
 
     mails_js_path = os.path.join(output_dir, "mails.js")
-    with open(mails_js_path, "w", encoding="utf-8") as f:
+    # Keep lone surrogates from malformed mail as JSON escapes.
+    with open(mails_js_path, "w", encoding="utf-8", errors="backslashreplace") as f:
         f.write("var D=")
         f.write(mails_json)
         f.write(";\n")
@@ -86,11 +87,11 @@ def generate_output(mails: list[MailDict], output_dir: str) -> tuple[float, str]
     print(f"    mails.js  : {mails_size:.1f} MB ({nb:,} mails)", flush=True)
 
     # --- bodies.js: full body text, same index as D ---
-    bodies_json = json.dumps(bodies, ensure_ascii=True, separators=(',', ':'))
+    bodies_json = json.dumps(bodies, ensure_ascii=False, separators=(',', ':'))
     bodies_json = bodies_json.replace("<", "\\u003C")
 
     bodies_js_path = os.path.join(output_dir, "bodies.js")
-    with open(bodies_js_path, "w", encoding="utf-8") as f:
+    with open(bodies_js_path, "w", encoding="utf-8", errors="backslashreplace") as f:
         f.write("var B=")
         f.write(bodies_json)
         f.write(";\n")

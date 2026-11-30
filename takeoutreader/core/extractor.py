@@ -9,14 +9,18 @@ everything we need.
 
 from __future__ import annotations
 
-import os
-import time
+import hashlib
 import logging
 import mailbox
+import os
+import time
 from collections import defaultdict
 from email import policy
 from email.parser import BytesParser
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
+from urllib.parse import quote
 
 from takeoutreader.core.constants import MIN_PJ_SIZE, SKIP_MIME, EXT_MAP
 from takeoutreader.core.sanitizer import decode_hdr
@@ -83,37 +87,52 @@ def _extract_pj_from_message(msg: mailbox.mboxMessage) -> list[tuple[str, bytes]
     return pj_files
 
 
-def _write_attachment(
-    mail_pj_dir: str, name: str, data: bytes, mail_idx: int,
-) -> tuple[str, int]:
-    """Write a single attachment to disk, handling filename collisions.
+class AttachmentStore:
+    """Keep shared attachments in the folder of the first mail that supplies them."""
 
-    Returns:
-        Tuple of (relative_path, bytes_written).
-    """
-    os.makedirs(mail_pj_dir, exist_ok=True)
-    filepath = os.path.join(mail_pj_dir, name)
+    def __init__(self, output_dir: str) -> None:
+        self.directory = Path(output_dir) / "pj"
+        self.paths: dict[str, str] = {}
 
-    # Handle duplicate filenames within the same mail
-    if os.path.exists(filepath):
-        base, ext = os.path.splitext(name)
+    def save(self, mail_idx: int, name: str, data: bytes) -> tuple[str, int]:
+        digest = hashlib.sha256(data).hexdigest()
+        if digest in self.paths:
+            return self.paths[digest], 0
+
+        mail_directory = self.directory / f"{mail_idx:05d}"
+        mail_directory.mkdir(parents=True, exist_ok=True)
+        filename = mail_directory / name
+        stem, extension = filename.stem, filename.suffix
         counter = 1
-        while os.path.exists(filepath):
-            filepath = os.path.join(mail_pj_dir, f"{base}_{counter:02d}{ext}")
+        while filename.exists():
+            with filename.open("rb") as existing:
+                if existing.read(len(data) + 1) == data:
+                    relative_path = f"pj/{mail_directory.name}/{quote(filename.name)}"
+                    self.paths[digest] = relative_path
+                    return relative_path, 0
+            filename = mail_directory / f"{stem}_{counter:02d}{extension}"
             counter += 1
-        name = os.path.basename(filepath)
 
-    with open(filepath, "wb") as fout:
-        fout.write(data)
+        # Publish only complete files, so a failed write cannot poison a retry.
+        temporary_path = None
+        try:
+            with NamedTemporaryFile(dir=mail_directory, delete=False) as temporary:
+                temporary_path = Path(temporary.name)
+                temporary.write(data)
+            temporary_path.replace(filename)
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
 
-    rel_path = f"pj/{mail_idx:05d}/{name}"
-    return rel_path, len(data)
+        relative_path = f"pj/{mail_directory.name}/{quote(filename.name)}"
+        self.paths[digest] = relative_path
+        return relative_path, len(data)
 
 
 def extract_pj_to_disk(
     mails: list[MailDict], output_dir: str,
 ) -> tuple[int, int]:
-    """Extract all attachments to output_dir/pj/.
+    """Extract attachments to output_dir/pj/, deduplicated by content.
 
     Updates each mail's ``pjp`` field with relative paths to the extracted
     files. Handles both .eml and .mbox sources — .mbox requires a second
@@ -124,7 +143,7 @@ def extract_pj_to_disk(
         output_dir: Root output directory.
 
     Returns:
-        Tuple of (files_extracted, total_bytes).
+        Tuple of (attachment references, bytes written).
     """
     mails_with_pj = [
         (i, m) for i, m in enumerate(mails)
@@ -135,8 +154,7 @@ def extract_pj_to_disk(
         print("    No attachments to extract")
         return 0, 0
 
-    pj_dir = os.path.join(output_dir, "pj")
-    os.makedirs(pj_dir, exist_ok=True)
+    store = AttachmentStore(output_dir)
 
     print(f"  [PJ] Extracting from {len(mails_with_pj):,} mails with attachments...", flush=True)
 
@@ -149,6 +167,7 @@ def extract_pj_to_disk(
             mbox_groups[m["_src"]].append((i, m))
 
     nb_extracted = 0
+    nb_written = 0
     total_bytes = 0
     erreurs = 0
     start = time.time()
@@ -169,13 +188,12 @@ def extract_pj_to_disk(
             pj_files = _extract_pj_from_message(msg)
             pjp: list[str] = []
 
-            if pj_files:
-                mail_pj_dir = os.path.join(pj_dir, f"{mail_idx:05d}")
-                for name, data in pj_files:
-                    rel_path, sz = _write_attachment(mail_pj_dir, name, data, mail_idx)
-                    pjp.append(rel_path)
-                    nb_extracted += 1
-                    total_bytes += sz
+            for name, data in pj_files:
+                rel_path, sz = store.save(mail_idx, name, data)
+                pjp.append(rel_path)
+                nb_extracted += 1
+                nb_written += int(sz > 0)
+                total_bytes += sz
 
             m["pjp"] = pjp
 
@@ -222,13 +240,12 @@ def extract_pj_to_disk(
                 pj_files = _extract_pj_from_message(message)
                 pjp = []
 
-                if pj_files:
-                    mail_pj_dir = os.path.join(pj_dir, f"{mail_idx:05d}")
-                    for name, data in pj_files:
-                        rel_path, sz = _write_attachment(mail_pj_dir, name, data, mail_idx)
-                        pjp.append(rel_path)
-                        nb_extracted += 1
-                        total_bytes += sz
+                for name, data in pj_files:
+                    rel_path, sz = store.save(mail_idx, name, data)
+                    pjp.append(rel_path)
+                    nb_extracted += 1
+                    nb_written += int(sz > 0)
+                    total_bytes += sz
 
                 m["pjp"] = pjp
 
@@ -238,7 +255,7 @@ def extract_pj_to_disk(
         print(f"    [PJ/MBOX] {found:,} mails matched, attachments extracted")
 
     elapsed = time.time() - start
-    print(f"  [PJ] {nb_extracted:,} files extracted "
+    print(f"  [PJ] {nb_extracted:,} attachment links, {nb_written:,} files written "
           f"({total_bytes / (1024**2):.1f} MB) in {elapsed:.0f}s"
           + (f", {erreurs} errors" if erreurs else ""))
 
