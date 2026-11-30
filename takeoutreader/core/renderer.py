@@ -237,9 +237,10 @@ select:focus{{border-color:var(--ac);box-shadow:var(--glow)}}
 .lb2{{background:var(--bg3);border:1px solid var(--brd);border-radius:4px;padding:2px 6px;font-size:9px;color:var(--t3);opacity:.7}}
 .pt{{background:var(--gnbg);color:var(--gn);border-radius:4px;padding:2px 7px;font-size:10px;font-weight:600}}
 .ct{{border-radius:4px;padding:2px 7px;font-size:10px;font-weight:500;border:1px solid}}
-.pgn{{display:flex;justify-content:center;align-items:center;gap:10px;padding:8px;border-top:1px solid var(--brd);flex-shrink:0;background:var(--bg1)}}
-.pgn button{{background:var(--bg2);border:1px solid var(--brd);border-radius:8px;padding:6px 16px;color:var(--t);cursor:pointer;font-size:13px;transition:all .2s}}
-.pgn button:hover:not(:disabled){{border-color:var(--ac);color:var(--ac);box-shadow:var(--glow)}}.pgn button:disabled{{opacity:.3;cursor:default}}.pgn .pi{{color:var(--t3);font-size:11px}}
+.pgn{{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:6px;padding:8px;border-top:1px solid var(--brd);flex-shrink:0;background:var(--bg1)}}
+.pgn button,.pgn input,.pgn select{{background:var(--bg2);border:1px solid var(--brd);border-radius:8px;padding:5px 8px;color:var(--t);font:inherit;font-size:12px}}
+.pgn button{{cursor:pointer}}.pgn button:hover:not(:disabled){{border-color:var(--ac);color:var(--ac)}}.pgn :disabled{{opacity:.4;cursor:default}}
+.pgn input{{width:5.5em;text-align:center}}.pgn .pi,.pgn-size{{color:var(--t3);font-size:11px}}.pgn-size{{display:inline-flex;align-items:center;gap:4px}}
 .rp{{flex:1;display:flex;flex-direction:column;overflow:hidden}}
 .re{{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--t3);font-size:14px;text-align:center;line-height:2.2}}
 .rh{{padding:18px 24px;border-bottom:1px solid var(--brd);flex-shrink:0;animation:fadeUp .25s}}
@@ -347,7 +348,26 @@ body.light .mr.sel{{background:#E8EAF630}}
 </div>
 </div>
 <div class="main" id="mainP">
-  <div class="lp"><div class="ls" id="ls"></div><div class="pgn" id="pg"></div></div>
+  <div class="lp">
+    <div class="ls" id="ls"></div>
+    <form class="pgn" id="pg" aria-label="Pagination">
+      <button type="button" id="pgFirst" aria-label="Première page" title="Première page">«</button>
+      <button type="button" id="pgPrev" aria-label="Page précédente" title="Page précédente">‹</button>
+      <input id="pgNumber" type="number" aria-label="Numéro de page" min="1" step="1" value="1" required>
+      <span class="pi">/ <span id="pgTotal">1</span></span>
+      <button type="submit" id="pgGo">Aller</button>
+      <button type="button" id="pgNext" aria-label="Page suivante" title="Page suivante">›</button>
+      <button type="button" id="pgLast" aria-label="Dernière page" title="Dernière page">»</button>
+      <label class="pgn-size">Par page
+        <select id="pgSize">
+          <option value="50">50</option>
+          <option value="100" selected>100</option>
+          <option value="200">200</option>
+          <option value="500">500</option>
+        </select>
+      </label>
+    </form>
+  </div>
   <div class="rp" id="rp"><div class="re"><div style="font-size:48px;opacity:.3;margin-bottom:12px">&#9993;</div>Selectionne un mail<br><small style="color:var(--t3)">j/k naviguer &middot; / recherche &middot; Ctrl+K commandes &middot; Esc reset</small></div></div>
 </div>
 <div class="cpo" id="cpo"><div class="cpb"><input class="cpi" id="cpI" placeholder="&#128269; Rechercher label, expediteur, annee, categorie..."><div class="cpr" id="cpR"></div></div></div>
@@ -448,6 +468,10 @@ document.body.appendChild(a);a.click();document.body.removeChild(a);
 URL.revokeObjectURL(url);
 }}
 var ls=document.getElementById("ls"),pgD=document.getElementById("pg"),
+pgFirst=document.getElementById("pgFirst"),pgPrev=document.getElementById("pgPrev"),
+pgNumber=document.getElementById("pgNumber"),pgTotal=document.getElementById("pgTotal"),
+pgGo=document.getElementById("pgGo"),pgNext=document.getElementById("pgNext"),
+pgLast=document.getElementById("pgLast"),pgSize=document.getElementById("pgSize"),
 rp=document.getElementById("rp"),sI=document.getElementById("sI"),
 lF=document.getElementById("lF"),pF=document.getElementById("pF"),
 yF=document.getElementById("yF"),fF=document.getElementById("fF"),
@@ -603,10 +627,49 @@ ls.innerHTML=h;
 var hn=Object.keys(hidden).length;
 var htxt=hn>0?" <span style=\\"color:var(--ac);cursor:pointer\\" onclick=\\"restoreHidden()\\">"+hn+" masque"+(hn>1?"s":"")+", restaurer</span>":"";
 cE.innerHTML=F.length.toLocaleString()+" mail"+(F.length>1?"s":"")+htxt;
-var tp=Math.ceil(F.length/pp);
-pgD.innerHTML="<button onclick=\\"gp("+(pg-1)+")\\""+( pg<1?" disabled":"")+">&#8592;</button><span class=\\"pi\\">"+(pg+1)+"/"+Math.max(tp,1)+"</span><button onclick=\\"gp("+(pg+1)+")\\""+( pg>=tp-1?" disabled":"")+">&#8594;</button>";}}
+renderPagination();}}
 
-function gp(p){{var tp=Math.ceil(F.length/pp);if(p<0||p>=tp)return;pg=p;si=-1;rl();ls.scrollTop=0;}}
+function pageCount(){{
+  return Math.max(1, Math.ceil(F.length / pp));
+}}
+
+function renderPagination(){{
+  var total = pageCount();
+  pgNumber.value = pg + 1;
+  pgNumber.max = total;
+  pgTotal.textContent = total;
+  pgFirst.disabled = pgPrev.disabled = pg === 0;
+  pgNext.disabled = pgLast.disabled = pg >= total - 1;
+  pgNumber.disabled = pgGo.disabled = total === 1;
+}}
+
+function gp(p){{
+  if(!Number.isInteger(p) || p < 0 || p >= pageCount() || p === pg) return;
+  pg = p;
+  si = -1;
+  rl();
+  ls.scrollTop = 0;
+}}
+
+pgFirst.addEventListener("click", function(){{gp(0);}});
+pgPrev.addEventListener("click", function(){{gp(pg - 1);}});
+pgNext.addEventListener("click", function(){{gp(pg + 1);}});
+pgLast.addEventListener("click", function(){{gp(pageCount() - 1);}});
+pgD.addEventListener("submit", function(event){{
+  event.preventDefault();
+  gp(pgNumber.valueAsNumber - 1);
+  pgNumber.value = pg + 1;
+}});
+pgSize.addEventListener("change", function(){{
+  var first = pg * pp;
+  var anchor = si >= first && si < first + pp ? si : first;
+  pp = Number(pgSize.value);
+  pg = Math.min(Math.floor(anchor / pp), pageCount() - 1);
+  rl();
+  ls.scrollTop = 0;
+  var activeRow = ls.querySelector(".mr.act");
+  if(activeRow) activeRow.scrollIntoView({{block:"nearest"}});
+}});
 
 // Show mail — thread-aware
 function sm(i){{
@@ -686,8 +749,9 @@ document.addEventListener("keydown",function(ev){{
 if((ev.ctrlKey||ev.metaKey)&&ev.key==="k"){{ev.preventDefault();openPalette();return;}}
 if(cpo.classList.contains("on"))return;
 if(dashOv.classList.contains("on")){{if(ev.key==="Escape")closeStats();return;}}
+if(pgD.contains(ev.target))return;
 if(ev.target.tagName==="INPUT"||ev.target.tagName==="SELECT"){{if(ev.key==="Escape"){{sI.blur();sI.value="";af();}}return;}}
-if(ev.key==="ArrowDown"||ev.key==="j"){{ev.preventDefault();if(si<0){{sm(0);}}else if(si<F.length-1){{var np=Math.floor((si+1)/pp);if(np!==pg){{pg=np;rl();}}sm(si+1);}}var el=document.querySelector(".mr.act");if(el)el.scrollIntoView({{block:"nearest"}});}}
+if(ev.key==="ArrowDown"||ev.key==="j"){{ev.preventDefault();if(!F.length)return;if(si<0){{sm(pg*pp);}}else if(si<F.length-1){{var np=Math.floor((si+1)/pp);if(np!==pg){{pg=np;rl();}}sm(si+1);}}var el=document.querySelector(".mr.act");if(el)el.scrollIntoView({{block:"nearest"}});}}
 else if(ev.key==="ArrowUp"||ev.key==="k"){{ev.preventDefault();if(si>0){{var np2=Math.floor((si-1)/pp);if(np2!==pg){{pg=np2;rl();}}sm(si-1);}}var el2=document.querySelector(".mr.act");if(el2)el2.scrollIntoView({{block:"nearest"}});}}
 else if(ev.key==="Escape"){{sI.value="";lF.value="";yF.value="";fF.value="";pF.value="";cF.value="";dF.value="";bS.checked=false;af();}}
 else if(ev.key==="/"){{ev.preventDefault();sI.focus();sI.select();}}}});
