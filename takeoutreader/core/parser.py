@@ -412,6 +412,12 @@ def _build_mail_dict(message: mailbox.mboxMessage) -> tuple[MailDict, str, list[
     return mail_data, msg_id, labels, gm_thrid_used
 
 
+def _sort_and_reindex(mails: list[MailDict], seen_ids: dict[str, int]) -> None:
+    mails.sort(key=lambda m: m["ds"], reverse=True)
+    seen_ids.clear()
+    seen_ids.update((mail["_mid"], index) for index, mail in enumerate(mails) if mail.get("_mid"))
+
+
 def parse_mbox(
     mbox_path: str,
     test_limit: int = 0,
@@ -512,7 +518,7 @@ def parse_mbox(
 
     elapsed = time.time() - start
     mails_added = len(mails) - mails_before
-    mails.sort(key=lambda m: m["ds"], reverse=True)
+    _sort_and_reindex(mails, seen_ids)
 
     # Stats
     all_labels: Counter[str] = Counter()
@@ -680,7 +686,7 @@ def parse_eml_folder(
 
     elapsed = time.time() - start
     mails_added = len(mails) - mails_before
-    mails.sort(key=lambda m: m["ds"], reverse=True)
+    _sort_and_reindex(mails, seen_ids)
 
     print()
     print("=" * 60)

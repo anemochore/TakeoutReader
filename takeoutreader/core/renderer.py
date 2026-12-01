@@ -154,9 +154,9 @@ def generate_output(mails: list[MailDict], output_dir: str) -> tuple[float, str]
 
     dash_snd = ""
     for snd, cnt in top_senders:
-        snd_esc = snd.replace("'", "\\'").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+        snd_esc = html_mod.escape(snd, quote=True)
         snd_disp = html_mod.escape(snd[:25] + ("..." if len(snd) > 25 else ""))
-        dash_snd += (f'<div class="dse" onclick="dSnd(\'{snd_esc}\')">'
+        dash_snd += (f'<div class="dse" data-sender="{snd_esc}">'
                      f'<span class="dsn">{snd_disp}</span>'
                      f'<span class="dsc">{cnt:,}</span></div>')
 
@@ -218,6 +218,7 @@ select:focus{{border-color:var(--ac);box-shadow:var(--glow)}}
 .dsn{{color:var(--t2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}.dsc{{color:var(--t3);flex-shrink:0;margin-left:8px;font-variant-numeric:tabular-nums}}
 
 /* COMMAND PALETTE */
+.cpri-empty{{color:var(--t3)}}
 .cpo{{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:999;display:none;align-items:flex-start;justify-content:center;padding-top:15vh}}
 .cpo.on{{display:flex}}
 .cpb{{background:var(--bg1);border:1px solid var(--brd);border-radius:14px;width:520px;max-height:400px;overflow:hidden;box-shadow:0 20px 60px rgba(80,40,120,.3);animation:fadeUp .2s}}
@@ -311,7 +312,8 @@ body.light .stb button{{background:var(--bg2);border-color:var(--brd);color:var(
 .stb button:hover{{background:rgba(255,255,255,.2)}}
 .stb .sep{{flex:1}}
 .stb .exp{{background:#2E7D32;border-color:#388E3C}}
-.stb .exp:hover{{background:#388E3C}}
+.stb .exp:hover:not(:disabled){{background:#388E3C}}
+.stb .exp:disabled{{opacity:.5;cursor:default}}
 .stb .hid{{background:#B71C1C;border-color:#C62828}}
 .stb .hid:hover{{background:#C62828}}
 .mr .ck{{width:16px;height:16px;accent-color:var(--ac);flex-shrink:0;margin-top:2px;cursor:pointer}}
@@ -353,7 +355,7 @@ body.light .mr.sel{{background:#E8EAF630}}
   <button onclick="selNone()">&#9746; Aucun</button>
   <span class="sep"></span>
   <button onclick="hideSelected()" class="hid">&#128683; Masquer</button>
-  <button class="exp" onclick="exportSel()">&#128190; Exporter HTML</button>
+  <button class="exp" id="expB" onclick="exportSel()" disabled title="Chargement du corps des messages">&#128190; Exporter HTML</button>
 </div>
 <div class="dash-ov" id="dashOv">
 <div class="dash" id="dash">
@@ -455,6 +457,7 @@ function restoreHidden(){{hidden={{}};af();}}
 
 // Export selection as standalone HTML download
 function exportSel(){{
+if(!BL)return;
 var keys=Object.keys(sel);if(!keys.length)return;
 var h="<!DOCTYPE html><html lang=\\"fr\\"><head><meta charset=\\"UTF-8\\"><title>Gmail Export - "+keys.length+" mails</title>"
 +"<style>*{{margin:0;padding:0;box-sizing:border-box}}body{{background:#0A0A0A;color:#E0E0E0;font-family:'Segoe UI',system-ui,sans-serif;padding:20px;max-width:900px;margin:0 auto}}"
@@ -471,7 +474,7 @@ var h="<!DOCTYPE html><html lang=\\"fr\\"><head><meta charset=\\"UTF-8\\"><title
 keys.sort(function(a,b){{return D[b].ds<D[a].ds?-1:D[b].ds>D[a].ds?1:0;}});
 for(var i=0;i<keys.length;i++){{
 var di=parseInt(keys[i]);var m=D[di];
-var body=(BL&&B&&di>=0)?B[di]:"";
+var body=B[di];
 h+="<div class=\\"m\\" onclick=\\"this.classList.toggle('exp')\\">"
 +"<div class=\\"mh\\"><span class=\\"mf\\">"+esc(m.f)+" &mdash; "+esc(m.s)+"</span><span class=\\"md\\">"+esc(m.d)+"</span></div>"
 +"<div class=\\"ms\\">A: "+esc(m.to)+"</div>"
@@ -496,7 +499,7 @@ yF=document.getElementById("yF"),fF=document.getElementById("fF"),
 cF=document.getElementById("cF"),
 dF=document.getElementById("dF"),
 bS=document.getElementById("bS"),bsL=document.getElementById("bsL"),
-bld=document.getElementById("bld"),
+bld=document.getElementById("bld"),expB=document.getElementById("expB"),
 cE=document.getElementById("cE"),
 thB=document.getElementById("thB"),cmdB=document.getElementById("cmdB"),
 stB=document.getElementById("stB"),
@@ -511,8 +514,21 @@ bsL.classList.add("dis");
 bld.textContent="chargement corps...";
 var bScript=document.createElement("script");
 bScript.src="bodies.js";
-bScript.onload=function(){{BL=true;bsL.classList.remove("dis");bld.textContent="corps charge";if(si>=0&&F[si]&&rp.querySelector(".chat-thread"))sm(si);setTimeout(function(){{bld.textContent="";}},3000);}};
-bScript.onerror=function(){{bld.textContent="corps indisponible";}};
+function bodiesUnavailable(){{
+  bld.textContent="corps indisponible";
+  expB.title="Export impossible : corps des messages indisponibles";
+}}
+bScript.onload=function(){{
+  if(!Array.isArray(B)||B.length!==D.length){{bodiesUnavailable();return;}}
+  BL=true;
+  expB.disabled=false;
+  expB.removeAttribute("title");
+  bsL.classList.remove("dis");
+  bld.textContent="corps charge";
+  if(si>=0&&F[si]&&rp.querySelector(".chat-thread"))sm(si);
+  setTimeout(function(){{bld.textContent="";}},3000);
+}};
+bScript.onerror=bodiesUnavailable;
 document.body.appendChild(bScript);
 
 var catC={{"Perso":"#4FC3F7","Achats":"#FFB74D","Banque":"#81C784","Newsletter":"#BA68C8","Notif":"#90A4AE","Social":"#F06292"}};
@@ -544,48 +560,68 @@ dashOv.addEventListener("click",function(ev){{if(ev.target===dashOv)closeStats()
 function dCat(c){{closeStats();cF.value=c;af();sI.focus();}}
 function dYr(y){{closeStats();yF.value=y;af();sI.focus();}}
 function dSnd(s){{closeStats();fF.value=s;af();sI.focus();}}
+dashOv.querySelectorAll(".dse[data-sender]").forEach(function(row){{
+  row.addEventListener("click",function(){{dSnd(row.dataset.sender);}});
+}});
 
 // Command palette
 var cpSel=0,cpItems=[];
 function buildPaletteItems(){{
 cpItems=[];
-cpItems.push({{t:"&#128202; Statistiques",k:"dashboard stats statistiques",fn:function(){{closePalette();openStats();}}}});
-cpItems.push({{t:"&#128270; Reset filtres",k:"reset filtres tous browse",fn:function(){{closePalette();cF.value="";yF.value="";fF.value="";lF.value="";pF.value="";dF.value="";sI.value="";bS.checked=false;af();}}}});
-["Perso","Achats","Banque","Newsletter","Notif","Social"].forEach(function(c){{if(!ccnt[c])return;cpItems.push({{t:"&#128193; "+c+" ("+ccnt[c]+")",k:"categorie "+c.toLowerCase(),fn:function(){{closePalette();cF.value=c;yF.value="";fF.value="";lF.value="";pF.value="";sI.value="";af();}}}});}});
-Object.keys(yrs).sort().reverse().forEach(function(y){{cpItems.push({{t:"&#128197; "+y+" ("+yrs[y]+")",k:"annee "+y,fn:function(){{closePalette();yF.value=y;af();}}}});}});
-top30.slice(0,15).forEach(function(s){{cpItems.push({{t:"&#128100; "+s+" ("+sndC[s]+")",k:"expediteur "+s.toLowerCase(),fn:function(){{closePalette();fF.value=s;af();}}}});}});
-Object.keys(lc).sort().forEach(function(l){{cpItems.push({{t:"&#127991; "+l+" ("+lc[l]+")",k:"label "+l.toLowerCase(),fn:function(){{closePalette();lF.value=l;af();}}}});}});
-cpItems.push({{t:"&#9728; Theme clair",k:"theme light clair",fn:function(){{closePalette();document.body.classList.add("light");thB.innerHTML="&#9789;";}}}});
-cpItems.push({{t:"&#9790; Theme sombre",k:"theme dark sombre",fn:function(){{closePalette();document.body.classList.remove("light");thB.innerHTML="&#9788;";}}}});
-cpItems.push({{t:"&#128206; Avec PJ uniquement",k:"pieces jointes attachments",fn:function(){{closePalette();pF.value="y";af();}}}});
-cpItems.push({{t:"&#9850; Restaurer masques",k:"restaurer masques hidden",fn:function(){{closePalette();restoreHidden();}}}});
-cpItems.push({{t:"&#128229; Mails recus",k:"recus inbox boite reception",fn:function(){{closePalette();dF.value="inbox";af();}}}});
-cpItems.push({{t:"&#128228; Mails envoyes",k:"envoyes sent",fn:function(){{closePalette();dF.value="sent";af();}}}});
-cpItems.push({{t:"&#128165; Voir spam",k:"spam junk",fn:function(){{closePalette();dF.value="spam";af();}}}});
-cpItems.push({{t:"&#128465; Voir corbeille",k:"corbeille trash poubelle",fn:function(){{closePalette();dF.value="trash";af();}}}});
+cpItems.push({{t:"📊 Statistiques",k:"dashboard stats statistiques",fn:function(){{closePalette();openStats();}}}});
+cpItems.push({{t:"🔎 Reset filtres",k:"reset filtres tous browse",fn:function(){{closePalette();cF.value="";yF.value="";fF.value="";lF.value="";pF.value="";dF.value="";sI.value="";bS.checked=false;af();}}}});
+["Perso","Achats","Banque","Newsletter","Notif","Social"].forEach(function(c){{if(!ccnt[c])return;cpItems.push({{t:"📁 "+c+" ("+ccnt[c]+")",k:"categorie "+c.toLowerCase(),fn:function(){{closePalette();cF.value=c;yF.value="";fF.value="";lF.value="";pF.value="";sI.value="";af();}}}});}});
+Object.keys(yrs).sort().reverse().forEach(function(y){{cpItems.push({{t:"📅 "+y+" ("+yrs[y]+")",k:"annee "+y,fn:function(){{closePalette();yF.value=y;af();}}}});}});
+top30.slice(0,15).forEach(function(s){{cpItems.push({{t:"👤 "+s+" ("+sndC[s]+")",k:"expediteur "+s.toLowerCase(),fn:function(){{closePalette();fF.value=s;af();}}}});}});
+Object.keys(lc).sort().forEach(function(l){{cpItems.push({{t:"🏷 "+l+" ("+lc[l]+")",k:"label "+l.toLowerCase(),fn:function(){{closePalette();lF.value=l;af();}}}});}});
+cpItems.push({{t:"☀ Theme clair",k:"theme light clair",fn:function(){{closePalette();document.body.classList.add("light");thB.innerHTML="&#9789;";}}}});
+cpItems.push({{t:"☾ Theme sombre",k:"theme dark sombre",fn:function(){{closePalette();document.body.classList.remove("light");thB.innerHTML="&#9788;";}}}});
+cpItems.push({{t:"📎 Avec PJ uniquement",k:"pieces jointes attachments",fn:function(){{closePalette();pF.value="y";af();}}}});
+cpItems.push({{t:"♺ Restaurer masques",k:"restaurer masques hidden",fn:function(){{closePalette();restoreHidden();}}}});
+cpItems.push({{t:"📥 Mails recus",k:"recus inbox boite reception",fn:function(){{closePalette();dF.value="inbox";af();}}}});
+cpItems.push({{t:"📤 Mails envoyes",k:"envoyes sent",fn:function(){{closePalette();dF.value="sent";af();}}}});
+cpItems.push({{t:"💥 Voir spam",k:"spam junk",fn:function(){{closePalette();dF.value="spam";af();}}}});
+cpItems.push({{t:"🗑 Voir corbeille",k:"corbeille trash poubelle",fn:function(){{closePalette();dF.value="trash";af();}}}});
 }}
 buildPaletteItems();
 function openPalette(){{cpo.classList.add("on");cpI.value="";cpSel=0;renderPalette("");cpI.focus();}}
 function closePalette(){{cpo.classList.remove("on");cpI.blur();}}
-function renderPalette(q){{
-var fl=cpItems;
-if(q){{var ws=q.toLowerCase().split(/\\s+/);fl=cpItems.filter(function(it){{for(var i=0;i<ws.length;i++)if(it.k.indexOf(ws[i])===-1)return false;return true;}});}}
-if(cpSel>=fl.length)cpSel=Math.max(0,fl.length-1);
-var h="";for(var i=0;i<Math.min(fl.length,12);i++){{var cls=i===cpSel?"cpri sel":"cpri";h+="<div class=\\""+cls+"\\" data-pi=\\""+i+"\\">"+fl[i].t+"</div>";}}
-if(!fl.length)h="<div class=\\"cpri\\" style=\\"color:var(--t3)\\">Aucun resultat</div>";
-cpR.innerHTML=h;
-var els=cpR.querySelectorAll("[data-pi]");for(var i=0;i<els.length;i++){{(function(idx){{els[idx].addEventListener("click",function(){{
-var f2=cpItems;if(cpI.value){{var ws2=cpI.value.toLowerCase().split(/\\s+/);f2=cpItems.filter(function(it){{for(var j=0;j<ws2.length;j++)if(it.k.indexOf(ws2[j])===-1)return false;return true;}});}}
-if(f2[idx])f2[idx].fn();}});}})( i);}}
-return fl;}}
+function paletteResults(query){{
+  var words=query.toLowerCase().trim().split(/\\s+/);
+  return cpItems.filter(function(item){{
+    return words.every(function(word){{return item.k.includes(word);}});
+  }}).slice(0,12);
+}}
+
+function renderPalette(query){{
+  var results=paletteResults(query);
+  cpSel=Math.min(cpSel,Math.max(0,results.length-1));
+  var rows=document.createDocumentFragment();
+  if(!results.length){{
+    var empty=document.createElement("div");
+    empty.className="cpri cpri-empty";
+    empty.textContent="Aucun resultat";
+    rows.appendChild(empty);
+  }}
+  results.forEach(function(item,index){{
+    var row=document.createElement("div");
+    row.className=index===cpSel?"cpri sel":"cpri";
+    row.textContent=item.t;
+    row.addEventListener("click",item.fn);
+    rows.appendChild(row);
+  }});
+  cpR.replaceChildren(rows);
+}}
+
 cpI.addEventListener("input",function(){{cpSel=0;renderPalette(cpI.value);}});
 cpI.addEventListener("keydown",function(ev){{
-var q=cpI.value;var fl=cpItems;
-if(q){{var ws=q.toLowerCase().split(/\\s+/);fl=cpItems.filter(function(it){{for(var i=0;i<ws.length;i++)if(it.k.indexOf(ws[i])===-1)return false;return true;}});}}
-if(ev.key==="ArrowDown"){{ev.preventDefault();cpSel=Math.min(cpSel+1,Math.min(fl.length-1,11));renderPalette(q);}}
-else if(ev.key==="ArrowUp"){{ev.preventDefault();cpSel=Math.max(cpSel-1,0);renderPalette(q);}}
-else if(ev.key==="Enter"){{ev.preventDefault();if(fl[cpSel])fl[cpSel].fn();}}
-else if(ev.key==="Escape"){{ev.preventDefault();closePalette();}}}});
+  var query=cpI.value;
+  var results=paletteResults(query);
+  if(ev.key==="ArrowDown"){{ev.preventDefault();cpSel=Math.min(cpSel+1,Math.max(0,results.length-1));renderPalette(query);}}
+  else if(ev.key==="ArrowUp"){{ev.preventDefault();cpSel=Math.max(cpSel-1,0);renderPalette(query);}}
+  else if(ev.key==="Enter"){{ev.preventDefault();if(results[cpSel])results[cpSel].fn();}}
+  else if(ev.key==="Escape"){{ev.preventDefault();closePalette();}}
+}});
 cpo.addEventListener("click",function(ev){{if(ev.target===cpo)closePalette();}});
 cmdB.addEventListener("click",openPalette);
 

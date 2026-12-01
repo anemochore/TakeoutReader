@@ -6,7 +6,9 @@ from email.message import EmailMessage
 from pathlib import Path
 from urllib.parse import unquote
 
-from takeoutreader.core.parser import parse_eml_folder, parse_mbox
+import pytest
+
+from takeoutreader.core.parser import parse_eml_folder, parse_mbox, parse_multi_sources
 from takeoutreader.core.renderer import generate_output
 from takeoutreader.core.validator import validate_output
 
@@ -144,3 +146,37 @@ def test_mbox_attachment_reads_use_saved_offsets_in_file_order(tmp_path, monkeyp
             path, = mail["pjp"]
             assert path == f"pj/{i:06d}__sample.pdf"
             assert (archive / path).read_bytes() == bytes([index]) * 2048
+
+
+@pytest.mark.parametrize("first_format", ["mbox", "eml"])
+def test_cross_source_labels_follow_message_id_after_sorting(tmp_path, first_format):
+    first = tmp_path / ("first.mbox" if first_format == "mbox" else "eml")
+    second = tmp_path / "second.mbox"
+
+    def message(mid, day, label):
+        msg = EmailMessage()
+        msg["Message-ID"] = f"<{mid}@example.invalid>"
+        msg["Date"] = f"{day} Jan 2020 00:00:00 +0000"
+        msg["X-Gmail-Labels"] = label
+        msg.set_content(mid)
+        return msg.as_bytes()
+
+    def write_mbox(path, *messages):
+        with path.open("wb") as stream:
+            for msg in messages:
+                stream.write(b"From sender@example.invalid Wed Jan 1 00:00:00 2020\n")
+                stream.write(msg + b"\n")
+
+    older = message("older", "01", "Older")
+    newer = message("newer", "02", "Newer")
+    if first_format == "mbox":
+        write_mbox(first, older, newer)
+    else:
+        first.mkdir()
+        (first / "01.eml").write_bytes(older)
+        (first / "02.eml").write_bytes(newer)
+    write_mbox(second, message("older", "01", "Merged"))
+
+    mails = parse_multi_sources([str(first), str(second)])
+    assert [mail["_mid"] for mail in mails] == ["<newer@example.invalid>", "<older@example.invalid>"]
+    assert [mail["labels"] for mail in mails] == [["Newer"], ["Older", "Merged"]]
