@@ -14,6 +14,7 @@ import os
 import re
 import time
 import logging
+import codecs
 import html as html_mod
 from email import policy
 from email.parser import BytesParser
@@ -27,6 +28,8 @@ from takeoutreader.core.constants import (
     SNIPPET_CHARS, MIN_PJ_SIZE, SKIP_MIME, EXT_MAP,
     CAT_SOCIAL, CAT_BANQUE, CAT_ACHATS, CAT_NOTIF, CAT_NEWSLETTER,
 )
+from takeoutreader.core.mbox_index import ProgressMbox
+from takeoutreader.core.progress import Progress
 from takeoutreader.core.sanitizer import sanitize_text, decode_hdr
 
 log = logging.getLogger(__name__)
@@ -80,34 +83,58 @@ def get_date(msg: mailbox.mboxMessage) -> tuple[str, str]:
 
 
 def _body_content(part):
-    """Unlabelled UTF-8 is common in Takeout's legacy Chat records."""
-    if part.get_content_maintype() == "text" and not part.get_content_charset():
-        payload = part.get_payload(decode=True)
-        if isinstance(payload, bytes):
+    """Decode the original bytes before the email library can insert replacements."""
+    if part.get_content_maintype() != "text":
+        return part.get_content()
+
+    payload = part.get_payload(decode=True)
+    if not isinstance(payload, bytes):
+        return part.get_content()
+
+    charset = part.get_content_charset()
+    try:
+        declared = codecs.lookup(charset).name if charset else None
+    except LookupError:
+        declared = None
+
+    # Takeout sometimes declares EUC-KR on UTF-8 bodies. Some Korean senders
+    # also use the Windows extension of EUC-KR under the same label.
+    candidates = [declared, "utf-8"]
+    if declared == "euc_kr":
+        candidates.append("cp949")
+    for encoding in dict.fromkeys(candidates):
+        if encoding:
             try:
-                return payload.decode("utf-8")
-            except UnicodeDecodeError:
+                return payload.decode(encoding)
+            except (UnicodeDecodeError, LookupError):
                 pass
-    return part.get_content()
+
+    try:
+        return part.get_content()
+    except LookupError:
+        return payload.decode("utf-8", errors="replace")
 
 
-def _mbox_messages(path, parser):
-    with closing(mailbox.mbox(path, create=False)) as box:
-        for key in box.iterkeys():
-            with box.get_file(key, from_=True) as stream:
-                yield parser.parse(stream)
+def _mbox_messages(box: ProgressMbox, parser: BytesParser, limit: int = 0):
+    print("  [PARSE] Indexing MBOX to count messages...", flush=True)
+    total = min(len(box), limit) if limit else len(box)
+    progress = Progress("parse", total)
+    for completed, key in enumerate(box.iterkeys(), 1):
+        if completed > total:
+            break
+        with box.get_file(key, from_=True) as stream:
+            yield key, parser.parse(stream)
+        progress.update(completed)
 
 
 def extract_body_text(msg: mailbox.mboxMessage) -> str:
-    """Extract the readable body from an email message.
+    """Return the plain text used for previews and search."""
+    text, _ = _extract_bodies(msg)
+    return text
 
-    Prefers text/plain over text/html. If only HTML is available, strips
-    tags and does a best-effort conversion to plain text. Caps output at
-    50K chars to avoid blowing up memory on giant newsletters.
 
-    Returns:
-        Plain text body, or empty string if nothing could be extracted.
-    """
+def _extract_bodies(msg: mailbox.mboxMessage) -> tuple[str, str]:
+    """Extract the search text and the original HTML alternative."""
     text = ""
     html_body = ""
 
@@ -142,12 +169,11 @@ def extract_body_text(msg: mailbox.mboxMessage) -> str:
             pass
 
     if text:
-        return text[:50000]
+        return text[:50000], html_body
 
     if html_body:
         # Quick and dirty HTML-to-text. Not perfect, but good enough for
-        # search snippets and body preview. A real converter like html2text
-        # would be overkill here since we also show the raw HTML in the viewer.
+        # search snippets and body preview.
         clean = re.sub(r'<style[^>]*>.*?</style>', '', html_body, flags=re.S | re.I)
         clean = re.sub(r'<script[^>]*>.*?</script>', '', clean, flags=re.S | re.I)
         clean = re.sub(r'<!--.*?-->', '', clean, flags=re.S)
@@ -160,9 +186,9 @@ def extract_body_text(msg: mailbox.mboxMessage) -> str:
         clean = html_mod.unescape(clean)
         clean = re.sub(r'[ \t]+', ' ', clean)
         clean = re.sub(r'\n{3,}', '\n\n', clean)
-        return clean.strip()[:50000]
+        return clean.strip()[:50000], html_body
 
-    return ""
+    return "", ""
 
 
 def extract_pj_list(msg: mailbox.mboxMessage) -> list[str]:
@@ -184,7 +210,8 @@ def extract_pj_list(msg: mailbox.mboxMessage) -> list[str]:
             continue
 
         filename = part.get_filename()
-        if not filename:
+        inline_image = ct.startswith("image/") and str(part.get("Content-ID", "")).strip().strip("<>")
+        if not filename and not inline_image:
             disp = str(part.get("Content-Disposition", ""))
             if "attachment" not in disp:
                 continue
@@ -323,7 +350,7 @@ def _build_mail_dict(message: mailbox.mboxMessage) -> tuple[MailDict, str, list[
     cc_raw = str(message.get("Cc", ""))
     subj = str(message.get("Subject", ""))
 
-    body = extract_body_text(message)
+    body, body_html = _extract_bodies(message)
     pj_list = extract_pj_list(message)
 
     has_unsub = bool(message.get("List-Unsubscribe", ""))
@@ -369,6 +396,9 @@ def _build_mail_dict(message: mailbox.mboxMessage) -> tuple[MailDict, str, list[
         "sn": sanitize_text(snippet),
         "tid": tid,
     }
+
+    if body_html:
+        mail_data["_body_html"] = body_html
 
     mail_data["cat"] = categorize_mail(mail_data, has_unsub)
 
@@ -432,7 +462,6 @@ def parse_mbox(
     print()
 
     parser = BytesParser(policy=policy.default)
-    mbox = _mbox_messages(mbox_path, parser)
 
     start = time.time()
     mails_before = len(mails)
@@ -441,57 +470,45 @@ def parse_mbox(
     erreurs = 0
     gm_thrid_count = 0
 
-    for message in mbox:
-        total_raw += 1
+    with closing(ProgressMbox(mbox_path)) as box:
+        source_stamp = box.source_stamp()
+        for key, message in _mbox_messages(box, parser, test_limit):
+            total_raw += 1
 
-        if test_limit and total_raw > test_limit:
-            break
+            try:
+                result = _build_mail_dict(message)
+                if result is None:
+                    erreurs += 1
+                    continue
 
-        # Progress with ETA every 500 mails
-        if total_raw % 500 == 0:
-            elapsed = time.time() - start
-            speed = total_raw / elapsed if elapsed > 0 else 0
-            avg_mail_size = file_size / total_raw if total_raw > 0 else 40000
-            est_total = int(file_size / avg_mail_size) if avg_mail_size > 0 else 0
-            remaining = max(0, est_total - total_raw)
-            eta_s = remaining / speed if speed > 0 else 0
-            eta_str = f"~{eta_s:.0f}s" if eta_s < 120 else f"~{eta_s/60:.0f}min"
+                mail_data, msg_id, labels, gm_used = result
+                if gm_used:
+                    gm_thrid_count += 1
 
-            print(f"  ... {total_raw:,} read | {len(mails):,} unique | "
-                  f"{dupes:,} dupes | {elapsed:.0f}s | {speed:.0f}/s | ETA {eta_str}",
-                  flush=True)
+                # Deduplication: if we've seen this ID, merge labels instead of adding
+                if msg_id and msg_id in seen_ids:
+                    idx = seen_ids[msg_id]
+                    existing = set(mails[idx]["labels"])
+                    for lb in labels:
+                        if lb not in existing:
+                            mails[idx]["labels"].append(lb)
+                    dupes += 1
+                    continue
 
-        try:
-            result = _build_mail_dict(message)
-            if result is None:
+                mail_data["_src"] = mbox_path
+                mail_data["_src_type"] = "mbox"
+                if mail_data["p"]:
+                    mail_data["_mbox_span"] = box.message_span(key)
+                    mail_data["_mbox_stamp"] = source_stamp
+                mails.append(mail_data)
+                if msg_id:
+                    seen_ids[msg_id] = len(mails) - 1
+
+            except Exception as e:
                 erreurs += 1
-                continue
-
-            mail_data, msg_id, labels, gm_used = result
-            if gm_used:
-                gm_thrid_count += 1
-
-            # Deduplication: if we've seen this ID, merge labels instead of adding
-            if msg_id and msg_id in seen_ids:
-                idx = seen_ids[msg_id]
-                existing = set(mails[idx]["labels"])
-                for lb in labels:
-                    if lb not in existing:
-                        mails[idx]["labels"].append(lb)
-                dupes += 1
-                continue
-
-            mail_data["_src"] = mbox_path
-            mail_data["_src_type"] = "mbox"
-            mails.append(mail_data)
-            if msg_id:
-                seen_ids[msg_id] = len(mails) - 1
-
-        except Exception as e:
-            erreurs += 1
-            if erreurs <= 10:
-                log.warning("Error on mail #%d: %s", total_raw, e)
-                print(f"  [!] Error mail #{total_raw}: {e}")
+                if erreurs <= 10:
+                    log.warning("Error on mail #%d: %s", total_raw, e)
+                    print(f"  [!] Error mail #{total_raw}: {e}")
 
     elapsed = time.time() - start
     mails_added = len(mails) - mails_before
@@ -609,21 +626,10 @@ def parse_eml_folder(
     erreurs = 0
     gm_thrid_count = 0
 
-    for eml_path in eml_files:
+    selected_files = eml_files[:test_limit] if test_limit else eml_files
+    progress = Progress("parse", len(selected_files))
+    for eml_path in selected_files:
         total_raw += 1
-
-        if test_limit and total_raw > test_limit:
-            break
-
-        if total_raw % 500 == 0:
-            elapsed = time.time() - start
-            speed = total_raw / elapsed if elapsed > 0 else 0
-            remaining = len(eml_files) - total_raw
-            eta_s = remaining / speed if speed > 0 else 0
-            eta_str = f"~{eta_s:.0f}s" if eta_s < 120 else f"~{eta_s/60:.0f}min"
-            print(f"  ... {total_raw:,}/{len(eml_files):,} | {len(mails):,} unique | "
-                  f"{dupes:,} dupes | {elapsed:.0f}s | {speed:.0f}/s | ETA {eta_str}",
-                  flush=True)
 
         try:
             with open(eml_path, "rb") as f:
@@ -669,6 +675,8 @@ def parse_eml_folder(
             erreurs += 1
             if erreurs <= 10:
                 print(f"  [!] Error {os.path.basename(eml_path)}: {e}")
+        finally:
+            progress.update(total_raw)
 
     elapsed = time.time() - start
     mails_added = len(mails) - mails_before

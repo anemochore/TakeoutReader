@@ -15,6 +15,7 @@ import mailbox
 import os
 import time
 from collections import defaultdict
+from contextlib import closing
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
@@ -23,6 +24,8 @@ from typing import Any
 from urllib.parse import quote
 
 from takeoutreader.core.constants import MIN_PJ_SIZE, SKIP_MIME, EXT_MAP
+from takeoutreader.core.mbox_index import ProgressMbox
+from takeoutreader.core.progress import Progress
 from takeoutreader.core.sanitizer import decode_hdr
 
 log = logging.getLogger(__name__)
@@ -48,13 +51,13 @@ def _sanitize_pj_filename(name: str) -> str:
     return name if name else "sans_nom"
 
 
-def _extract_pj_from_message(msg: mailbox.mboxMessage) -> list[tuple[str, bytes]]:
+def _extract_pj_from_message(msg: mailbox.mboxMessage) -> list[tuple[str, bytes, str]]:
     """Extract binary attachments from a single message.
 
     Returns:
-        List of (filename, raw_bytes) tuples.
+        List of (filename, raw_bytes, image_content_id) tuples.
     """
-    pj_files: list[tuple[str, bytes]] = []
+    pj_files: list[tuple[str, bytes, str]] = []
     if not msg.is_multipart():
         return pj_files
 
@@ -64,7 +67,8 @@ def _extract_pj_from_message(msg: mailbox.mboxMessage) -> list[tuple[str, bytes]
             continue
 
         filename = part.get_filename()
-        if not filename:
+        cid = str(part.get("Content-ID", "")).strip().strip("<>") if ct.startswith("image/") else ""
+        if not filename and not cid:
             disp = str(part.get("Content-Disposition", ""))
             if "attachment" not in disp:
                 continue
@@ -82,13 +86,13 @@ def _extract_pj_from_message(msg: mailbox.mboxMessage) -> list[tuple[str, bytes]
             ext = EXT_MAP.get(ct, ".bin")
             name = f"pj_sans_nom{ext}"
 
-        pj_files.append((name, payload))
+        pj_files.append((name, payload, cid))
 
     return pj_files
 
 
 class AttachmentStore:
-    """Keep shared attachments in the folder of the first mail that supplies them."""
+    """Prefix each shared filename with the first mail number that supplies it."""
 
     def __init__(self, output_dir: str) -> None:
         self.directory = Path(output_dir) / "pj"
@@ -99,24 +103,23 @@ class AttachmentStore:
         if digest in self.paths:
             return self.paths[digest], 0
 
-        mail_directory = self.directory / f"{mail_idx:05d}"
-        mail_directory.mkdir(parents=True, exist_ok=True)
-        filename = mail_directory / name
+        self.directory.mkdir(parents=True, exist_ok=True)
+        filename = self.directory / f"{mail_idx:06d}__{name}"
         stem, extension = filename.stem, filename.suffix
         counter = 1
         while filename.exists():
             with filename.open("rb") as existing:
                 if existing.read(len(data) + 1) == data:
-                    relative_path = f"pj/{mail_directory.name}/{quote(filename.name)}"
+                    relative_path = f"pj/{quote(filename.name)}"
                     self.paths[digest] = relative_path
                     return relative_path, 0
-            filename = mail_directory / f"{stem}_{counter:02d}{extension}"
+            filename = self.directory / f"{stem}_{counter:02d}{extension}"
             counter += 1
 
         # Publish only complete files, so a failed write cannot poison a retry.
         temporary_path = None
         try:
-            with NamedTemporaryFile(dir=mail_directory, delete=False) as temporary:
+            with NamedTemporaryFile(dir=self.directory, delete=False) as temporary:
                 temporary_path = Path(temporary.name)
                 temporary.write(data)
             temporary_path.replace(filename)
@@ -124,7 +127,7 @@ class AttachmentStore:
             if temporary_path is not None:
                 temporary_path.unlink(missing_ok=True)
 
-        relative_path = f"pj/{mail_directory.name}/{quote(filename.name)}"
+        relative_path = f"pj/{quote(filename.name)}"
         self.paths[digest] = relative_path
         return relative_path, len(data)
 
@@ -135,8 +138,8 @@ def extract_pj_to_disk(
     """Extract attachments to output_dir/pj/, deduplicated by content.
 
     Updates each mail's ``pjp`` field with relative paths to the extracted
-    files. Handles both .eml and .mbox sources — .mbox requires a second
-    pass through the file since we can't keep all payloads in memory.
+    files. For .mbox sources, saved message ranges let us read just the
+    messages with attachments.
 
     Args:
         mails: List of parsed mail dicts (modified in place).
@@ -158,8 +161,7 @@ def extract_pj_to_disk(
 
     print(f"  [PJ] Extracting from {len(mails_with_pj):,} mails with attachments...", flush=True)
 
-    # Split by source type — .eml can be read individually, .mbox needs
-    # a full re-read (grouped by file to avoid reading the same mbox N times)
+    # Keep each source open only once while extracting its attachments.
     eml_mails = [(i, m) for i, m in mails_with_pj if m.get("_src_type") == "eml"]
     mbox_groups: dict[str, list[tuple[int, MailDict]]] = defaultdict(list)
     for i, m in mails_with_pj:
@@ -174,83 +176,82 @@ def extract_pj_to_disk(
 
     parser = BytesParser(policy=policy.default)
 
-    # --- .eml files: read each one individually ---
-    for idx_done, (mail_idx, m) in enumerate(eml_mails):
-        if (idx_done + 1) % 500 == 0:
-            elapsed = time.time() - start
-            print(f"    ... {idx_done+1:,}/{len(eml_mails):,} eml | "
-                  f"{nb_extracted:,} files | {elapsed:.0f}s", flush=True)
+    def save_mail_attachments(mail_idx: int, mail: MailDict, message) -> None:
+        nonlocal nb_extracted, nb_written, total_bytes
+        paths = []
+        images = {}
+        for name, data, cid in _extract_pj_from_message(message):
+            relative_path, size = store.save(mail_idx, name, data)
+            paths.append(relative_path)
+            if cid:
+                images.setdefault(cid, relative_path)
+            nb_extracted += 1
+            nb_written += int(size > 0)
+            total_bytes += size
+        mail["pjp"] = paths
+        mail["_inline_images"] = images
 
+    # --- .eml files: read each one individually ---
+    progress = Progress("attachments", len(eml_mails))
+    for count, (mail_idx, m) in enumerate(eml_mails, 1):
         try:
             with open(m["_src"], "rb") as f:
                 msg = parser.parsebytes(f.read())
-
-            pj_files = _extract_pj_from_message(msg)
-            pjp: list[str] = []
-
-            for name, data in pj_files:
-                rel_path, sz = store.save(mail_idx, name, data)
-                pjp.append(rel_path)
-                nb_extracted += 1
-                nb_written += int(sz > 0)
-                total_bytes += sz
-
-            m["pjp"] = pjp
-
+            save_mail_attachments(mail_idx, m, msg)
         except Exception as e:
             erreurs += 1
             if erreurs <= 10:
                 log.warning("Attachment extraction error: %s", e)
                 print(f"    [!] PJ error: {e}")
+        progress.update(count)
 
-    # --- .mbox files: re-read and match by Message-ID ---
+    # --- .mbox files: seek to recorded byte ranges in original file order ---
     for mbox_path, mail_list in mbox_groups.items():
         if not os.path.isfile(mbox_path):
             continue
 
-        mid_to_mail: dict[str, tuple[int, MailDict]] = {}
-        for mail_idx, m in mail_list:
-            mid = m.get("_mid", "")
-            if mid:
-                mid_to_mail[mid] = (mail_idx, m)
-
-        if not mid_to_mail:
-            continue
-
-        print(f"    [PJ/MBOX] Re-reading {os.path.basename(mbox_path)} "
-              f"for {len(mid_to_mail):,} mails...", flush=True)
-
-        mbox = mailbox.mbox(mbox_path, factory=lambda f: parser.parse(f))
-        found = 0
-
-        for message in mbox:
-            if not mid_to_mail:
-                break  # found everything we need, stop early
-
-            raw_id = message.get("Message-ID")
-            msg_id = str(raw_id).strip() if raw_id else ""
-
-            if msg_id not in mid_to_mail:
+        with closing(ProgressMbox(mbox_path, factory=parser.parse, index_stage="attachment-index")) as mbox:
+            stamp = mbox.source_stamp()
+            if all(m.get("_mbox_stamp") == stamp and "_mbox_span" in m for _, m in mail_list):
+                in_file_order = sorted(mail_list, key=lambda pair: pair[1]["_mbox_span"][0])
+                mbox.use_saved_spans(m["_mbox_span"] for _, m in in_file_order)
+                print(f"    [PJ/MBOX] Reading {len(in_file_order):,} mails by saved offsets "
+                      f"from {os.path.basename(mbox_path)}...", flush=True)
+                progress = Progress("attachments", len(in_file_order))
+                for key, (mail_idx, m) in enumerate(in_file_order):
+                    try:
+                        with mbox.get_file(key) as stream:
+                            save_mail_attachments(mail_idx, m, parser.parse(stream))
+                    except Exception as e:
+                        erreurs += 1
+                        if erreurs <= 10:
+                            log.warning("Attachment extraction error: %s", e)
+                    progress.update(key + 1)
                 continue
 
-            mail_idx, m = mid_to_mail.pop(msg_id)
-            found += 1
-
-            try:
-                pj_files = _extract_pj_from_message(message)
-                pjp = []
-
-                for name, data in pj_files:
-                    rel_path, sz = store.save(mail_idx, name, data)
-                    pjp.append(rel_path)
-                    nb_extracted += 1
-                    nb_written += int(sz > 0)
-                    total_bytes += sz
-
-                m["pjp"] = pjp
-
-            except Exception as e:
-                erreurs += 1
+            # Callers may supply older records, or the source may have changed.
+            mid_to_mail = {m["_mid"]: (mail_idx, m) for mail_idx, m in mail_list if m.get("_mid")}
+            if not mid_to_mail:
+                continue
+            print(f"    [PJ/MBOX] Re-reading {os.path.basename(mbox_path)} "
+                  f"for {len(mid_to_mail):,} mails by Message-ID...", flush=True)
+            found = 0
+            total = len(mbox)
+            progress = Progress("attachments", total)
+            for count, message in enumerate(mbox, 1):
+                raw_id = message.get("Message-ID")
+                msg_id = str(raw_id).strip() if raw_id else ""
+                if msg_id in mid_to_mail:
+                    mail_idx, m = mid_to_mail.pop(msg_id)
+                    found += 1
+                    try:
+                        save_mail_attachments(mail_idx, m, message)
+                    except Exception:
+                        erreurs += 1
+                if not mid_to_mail:
+                    progress.update(total)
+                    break
+                progress.update(count)
 
         print(f"    [PJ/MBOX] {found:,} mails matched, attachments extracted")
 

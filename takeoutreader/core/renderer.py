@@ -17,12 +17,19 @@ import os
 import json
 import html as html_mod
 from datetime import datetime
+from pathlib import Path
 from collections import Counter
 from typing import Any
 
+from takeoutreader.core.email_html import render_email_html
 from takeoutreader.core.extractor import extract_pj_to_disk
+from takeoutreader.core.progress import Progress
 
 MailDict = dict[str, Any]
+
+
+def _js_json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).replace("<", r"\u003C")
 
 
 def generate_output(mails: list[MailDict], output_dir: str) -> tuple[float, str]:
@@ -60,44 +67,46 @@ def generate_output(mails: list[MailDict], output_dir: str) -> tuple[float, str]
     print("  [PJ] Extracting attachments...", flush=True)
     extract_pj_to_disk(mails, output_dir)
 
-    # --- mails.js: headers + snippets, no body (keeps file small) ---
-    mails_light = []
-    bodies = []
-    for m in mails:
-        light = {k: m[k] for k in ("ds", "d", "f", "ff", "to", "cc", "s",
-                                     "labels", "l", "p", "pj", "cat", "tid", "sn",
-                                     "spam", "trash", "sent")}
-        if "pjp" in m:
-            light["pjp"] = m["pjp"]
-        mails_light.append(light)
-        bodies.append(m.get("b", ""))
-
-    # Escape < to prevent XSS via email content injected into JS
-    mails_json = json.dumps(mails_light, ensure_ascii=False, separators=(',', ':'))
-    mails_json = mails_json.replace("<", "\\u003C")
-
+    # Write the arrays in mail order without keeping a second copy in memory.
     mails_js_path = os.path.join(output_dir, "mails.js")
-    # Keep lone surrogates from malformed mail as JSON escapes.
-    with open(mails_js_path, "w", encoding="utf-8", errors="backslashreplace") as f:
-        f.write("var D=")
-        f.write(mails_json)
-        f.write(";\n")
+    bodies_js_path = os.path.join(output_dir, "bodies.js")
+    html_dir = Path(output_dir) / "html"
+    html_bytes = 0
+    progress = Progress("archive", nb)
+    with (
+        open(mails_js_path, "w", encoding="utf-8", errors="backslashreplace") as metadata,
+        open(bodies_js_path, "w", encoding="utf-8", errors="backslashreplace") as bodies,
+    ):
+        metadata.write("var D=[")
+        bodies.write("var B=[")
+        for i, m in enumerate(mails):
+            light = {k: m[k] for k in ("ds", "d", "f", "ff", "to", "cc", "s",
+                                       "labels", "l", "p", "pj", "cat", "tid", "sn",
+                                       "spam", "trash", "sent")}
+            if "pjp" in m:
+                light["pjp"] = m["pjp"]
+            if m.get("_body_html"):
+                if not html_bytes:
+                    html_dir.mkdir(exist_ok=True)
+                name = f"{i:06d}.html"
+                page = render_email_html(m["_body_html"], m.get("_inline_images", {}))
+                html_bytes += (html_dir / name).write_bytes(page.encode("utf-8", errors="replace"))
+                light["bodyHtml"] = f"html/{name}"
+            if i:
+                metadata.write(",")
+                bodies.write(",")
+            metadata.write(_js_json(light))
+            bodies.write(_js_json(m.get("b", "")))
+            progress.update(i + 1)
+        metadata.write("];\n")
+        bodies.write("];\n")
 
     mails_size = os.path.getsize(mails_js_path) / (1024 * 1024)
-    print(f"    mails.js  : {mails_size:.1f} MB ({nb:,} mails)", flush=True)
-
-    # --- bodies.js: full body text, same index as D ---
-    bodies_json = json.dumps(bodies, ensure_ascii=False, separators=(',', ':'))
-    bodies_json = bodies_json.replace("<", "\\u003C")
-
-    bodies_js_path = os.path.join(output_dir, "bodies.js")
-    with open(bodies_js_path, "w", encoding="utf-8", errors="backslashreplace") as f:
-        f.write("var B=")
-        f.write(bodies_json)
-        f.write(";\n")
-
     bodies_size = os.path.getsize(bodies_js_path) / (1024 * 1024)
+    print(f"    mails.js  : {mails_size:.1f} MB ({nb:,} mails)", flush=True)
     print(f"    bodies.js : {bodies_size:.1f} MB", flush=True)
+    if html_bytes:
+        print(f"    html/     : {html_bytes / (1024 * 1024):.1f} MB", flush=True)
 
     # --- Dashboard stats (embedded in HTML, not in the JSON files) ---
     cat_stats = Counter(m["cat"] for m in mails)
@@ -163,7 +172,7 @@ def generate_output(mails: list[MailDict], output_dir: str) -> tuple[float, str]
 <style>
 *{{margin:0;padding:0;box-sizing:border-box}}
 :root{{--bg:#0D0D10;--bg1:#16161D;--bg2:#1E1E28;--bg3:#2A2A38;--brd:#3A3A4A;--t:#E8E8F0;--t2:#B8B8C8;--t3:#8888A0;--ac:#B388FF;--ac2:#9C64FF;--gn:#A5D6A7;--gnbg:#1B2E1E;--hover:#1E1B2E;--act:#251E3E;--actbrd:#B388FF;--dbg:#181820;--shadow:0 1px 4px rgba(80,40,120,.25);--glow:0 0 0 2px rgba(179,136,255,.2)}}
-body.light{{--bg:#FDF5F7;--bg1:#FFFFFF;--bg2:#F5EAEE;--bg3:#EADFDF;--brd:#DDD0D5;--t:#2A1A20;--t2:#5A3A45;--t3:#8A6A75;--ac:#E91E63;--ac2:#C2185B;--gn:#2E7D32;--gnbg:#E8F5E9;--hover:#FDE8EE;--act:#FCE4EC;--actbrd:#E91E63;--dbg:#FFFFFF;--shadow:0 1px 4px rgba(120,40,60,.08);--glow:0 0 0 2px rgba(233,30,99,.15)}}
+body.light{{--bg:#FFFFFF;--bg1:#FFFFFF;--bg2:#F5EAEE;--bg3:#EADFDF;--brd:#DDD0D5;--t:#2A1A20;--t2:#5A3A45;--t3:#8A6A75;--ac:#E91E63;--ac2:#C2185B;--gn:#2E7D32;--gnbg:#E8F5E9;--hover:#FDE8EE;--act:#FCE4EC;--actbrd:#E91E63;--dbg:#FFFFFF;--shadow:0 1px 4px rgba(120,40,60,.08);--glow:0 0 0 2px rgba(233,30,99,.15)}}
 body{{background:var(--bg);color:var(--t);font-family:'Segoe UI',system-ui,-apple-system,sans-serif;font-size:14px;height:100vh;overflow:hidden;display:flex;flex-direction:column;transition:background .3s,color .3s}}
 @keyframes fadeUp{{from{{opacity:0;transform:translateY(8px)}}to{{opacity:1;transform:translateY(0)}}}}
 @keyframes fadeIn{{from{{opacity:0}}to{{opacity:1}}}}
@@ -222,6 +231,7 @@ select:focus{{border-color:var(--ac);box-shadow:var(--glow)}}
 .main{{flex:1;display:flex;overflow:hidden}}
 .lp{{width:44%;min-width:320px;border-right:1px solid var(--brd);display:flex;flex-direction:column;overflow:hidden}}
 .ls{{flex:1;overflow-y:auto}}
+#ls{{overflow-x:hidden}}
 .mr{{padding:10px 14px;border-bottom:1px solid var(--bg3);cursor:pointer;transition:background .15s,transform .1s;display:flex;gap:10px;align-items:flex-start;animation:fadeUp .25s backwards}}
 .mr:hover{{background:var(--hover);transform:translateX(2px)}}
 .mr.act{{background:var(--act);border-left:3px solid var(--actbrd);padding-left:11px;transform:translateX(0)}}
@@ -237,6 +247,7 @@ select:focus{{border-color:var(--ac);box-shadow:var(--glow)}}
 .lb2{{background:var(--bg3);border:1px solid var(--brd);border-radius:4px;padding:2px 6px;font-size:9px;color:var(--t3);opacity:.7}}
 .pt{{background:var(--gnbg);color:var(--gn);border-radius:4px;padding:2px 7px;font-size:10px;font-weight:600}}
 .ct{{border-radius:4px;padding:2px 7px;font-size:10px;font-weight:500;border:1px solid}}
+.mail-html{{display:block;width:100%;height:55vh;min-height:260px;border:0;background:#fff}}
 .pgn{{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:6px;padding:8px;border-top:1px solid var(--brd);flex-shrink:0;background:var(--bg1)}}
 .pgn button,.pgn input,.pgn select{{background:var(--bg2);border:1px solid var(--brd);border-radius:8px;padding:5px 8px;color:var(--t);font:inherit;font-size:12px}}
 .pgn button{{cursor:pointer}}.pgn button:hover:not(:disabled){{border-color:var(--ac);color:var(--ac)}}.pgn :disabled{{opacity:.4;cursor:default}}
@@ -255,6 +266,7 @@ select:focus{{border-color:var(--ac);box-shadow:var(--glow)}}
 .rpj a.pjit:hover{{border-color:var(--ac);box-shadow:var(--glow);color:var(--ac)}}
 .rpj span.pjit:hover{{border-color:var(--brd)}}
 .rb{{flex:1;overflow-y:auto;padding:20px 24px}}
+.rb pre a,.tmb pre a{{color:var(--ac);text-decoration:underline}}
 .rb pre{{color:var(--t2);font-size:13px;line-height:1.7;white-space:pre-wrap;word-wrap:break-word;font-family:'Segoe UI',system-ui,sans-serif}}
 .rb .emp{{color:var(--t3);font-style:italic}}
 .kh{{position:fixed;bottom:6px;left:8px;color:var(--t3);font-size:10px;opacity:.35}}
@@ -264,6 +276,12 @@ select:focus{{border-color:var(--ac);box-shadow:var(--glow)}}
 .thb2{{background:#2A1F3E;color:#CE93D8;border-radius:3px;padding:1px 6px;font-size:10px;font-weight:600;cursor:pointer}}
 body.light .thb2{{background:#F3E5F5;color:#8E24AA}}
 .tv{{flex:1;overflow-y:auto;padding:12px 20px}}
+.thread-subtitle{{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--t3);margin-top:4px}}
+.rh.chat-header{{display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap;padding:5px 12px}}
+.chat-header .rs{{flex:1 1 12ch;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;line-height:1.2;margin:0}}
+.chat-header .rs:empty{{display:none}}
+.chat-header .thread-subtitle{{margin:0;gap:6px}}
+.thread-toggle{{border:1px solid var(--brd);border-radius:5px;padding:2px 6px;background:var(--bg2);color:var(--t);font:inherit;cursor:pointer}}
 .tm{{background:var(--bg2);border:1px solid var(--brd);border-radius:10px;margin-bottom:8px;overflow:hidden;transition:all .2s;box-shadow:var(--shadow);animation:fadeUp .3s backwards}}
 .tm:hover{{box-shadow:var(--glow)}}
 .tm.cur{{border-color:var(--ac)}}
@@ -301,7 +319,7 @@ body.light .stb button{{background:var(--bg2);border-color:var(--brd);color:var(
 body.light .mr.sel{{background:#E8EAF630}}
 </style>
 </head>
-<body>
+<body class="light">
 <div class="hdr">
   <h1 id="logo">&#9993; Gmail Archive</h1>
   <div class="stats">
@@ -313,7 +331,7 @@ body.light .mr.sel{{background:#E8EAF630}}
   <div class="hdr-r">
     <button class="cmdb" id="stB" title="Statistiques">&#128202;</button>
     <button class="cmdb" id="cmdB" title="Ctrl+K">&#8984; K</button>
-    <button class="thb" id="thB" title="Theme">&#9788;</button>
+    <button class="thb" id="thB" title="Theme">&#9789;</button>
   </div>
 </div>
 <div class="ctl">
@@ -493,7 +511,7 @@ bsL.classList.add("dis");
 bld.textContent="chargement corps...";
 var bScript=document.createElement("script");
 bScript.src="bodies.js";
-bScript.onload=function(){{BL=true;bsL.classList.remove("dis");bld.textContent="corps charge";setTimeout(function(){{bld.textContent="";}},3000);}};
+bScript.onload=function(){{BL=true;bsL.classList.remove("dis");bld.textContent="corps charge";if(si>=0&&F[si]&&rp.querySelector(".chat-thread"))sm(si);setTimeout(function(){{bld.textContent="";}},3000);}};
 bScript.onerror=function(){{bld.textContent="corps indisponible";}};
 document.body.appendChild(bScript);
 
@@ -671,6 +689,84 @@ pgSize.addEventListener("change", function(){{
   if(activeRow) activeRow.scrollIntoView({{block:"nearest"}});
 }});
 
+function decodeChatEntities(text){{
+  if(!text.includes("&"))return text;
+  var textarea=document.createElement("textarea");
+  textarea.innerHTML=text.replace(/</g,"&lt;");
+  return textarea.value;
+}}
+
+function chatLink(value,label){{
+  var url;
+  try{{
+    url=new URL(value);
+    if(url.protocol!=="http:"&&url.protocol!=="https:")return "";
+    if((url.hostname==="www.google.com"||url.hostname==="google.com")&&url.pathname==="/url"){{
+      var destinationValue=url.searchParams.get("q")||url.searchParams.get("url");
+      if(destinationValue){{
+        try{{
+          var destination=new URL(destinationValue);
+          if(destination.protocol==="http:"||destination.protocol==="https:")url=destination;
+        }}catch(error){{}}
+      }}
+    }}
+  }}catch(error){{
+    return "";
+  }}
+  var link=document.createElement("a");
+  link.href=url.href;
+  link.textContent=label||url.href;
+  link.target="_blank";
+  link.rel="noopener noreferrer";
+  return link.outerHTML;
+}}
+
+function decodeChatDisplay(text){{
+  return decodeChatEntities(text).replace(/<br\\s*\\/?>/gi,"\\n");
+}}
+
+function chatPlainText(text){{
+  return decodeChatDisplay(text).split(/(https?:\\/\\/[^\\s<>"']+)/gi).map(function(part,index){{
+    if(index%2===0)return esc(part);
+    var address=part.replace(/[.,;!?]+$/,"");
+    // Keep balanced parentheses in URLs and leave sentence punctuation outside the link.
+    while(address.endsWith(")")&&(address.match(/\\)/g)||[]).length>(address.match(/\\(/g)||[]).length){{
+      address=address.slice(0,-1);
+    }}
+    return (chatLink(address,address)||esc(address))+esc(part.slice(address.length));
+  }}).join("");
+}}
+
+function bodyTextHtml(mail,text){{
+  if(!isChatMessage(mail))return esc(text);
+  var anchors=/<a\\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\\s\\S]*?)<\\/a\\s*>/gi;
+  var attribute=/\\s+([^\\s"'=<>/]+)(?:\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>]+)))?/g;
+  var result="",offset=0,match;
+  while((match=anchors.exec(text))!==null){{
+    result+=chatPlainText(text.slice(offset,match.index));
+    attribute.lastIndex=0;
+    var href;
+    while((href=attribute.exec(match[1]))!==null&&href[1].toLowerCase()!=="href"){{}}
+    var link=href?chatLink(decodeChatEntities(href[2]||href[3]||href[4]||""),decodeChatDisplay(match[2])):"";
+    result+=link||esc(decodeChatEntities(match[0]));
+    offset=anchors.lastIndex;
+  }}
+  return result+chatPlainText(text.slice(offset));
+}}
+
+function htmlBody(path, showNow, lazy){{
+  if(!/^html\\/[0-9]+\\.html$/.test(path || ""))return "";
+  var source=showNow?"src":"data-body-src";
+  return '<iframe class="mail-html" title="Corps du message" sandbox="allow-popups allow-same-origin" '
+    +'referrerpolicy="no-referrer" '+(lazy?'loading="lazy" ':'')+source+'="'+path+'"></iframe>';
+}}
+
+function isChatMessage(mail){{
+  return (mail.labels||[mail.l]).some(function(label){{
+    return /^(?:chats?|채팅(?: 메시지)?)$/i.test(label||"");
+  }});
+}}
+
 // Show mail — thread-aware
 function sm(i){{
 si=i;
@@ -695,23 +791,27 @@ if(!isThread){{
   if(m.pj&&m.pj.length>0){{h+="<div class=\\"rpj\\">";for(var p=0;p<m.pj.length;p++){{if(m.pjp&&m.pjp[p]){{h+="<a class=\\"pjit\\" href=\\""+esc(m.pjp[p])+"\\" target=\\"_blank\\">&#128206; "+esc(m.pj[p])+"</a>";}}else{{h+="<span class=\\"pjit\\">&#128206; "+esc(m.pj[p])+"</span>";}}}}h+="</div>";}}
   h+="<div class=\\"rb\\">";
   var body=(BL&&B&&gIdx>=0)?B[gIdx]:"";
-  if(body){{h+="<pre>"+esc(body)+"</pre>";}}
+  var richBody=htmlBody(m.bodyHtml,true);
+  if(richBody){{h+=richBody;}}
+  else if(body){{h+="<pre>"+bodyTextHtml(m,body)+"</pre>";}}
   else if(!BL){{h+="<div class=\\"emp\\">Chargement du corps en cours...</div>";}}
   else{{h+="<div class=\\"emp\\">Aucun contenu texte extrait.</div>";}}
   h+="</div>";
   rp.innerHTML=h;
 }} else {{
   // === THREAD VIEW (conversation) ===
-  var h="<div class=\\"rh\\"><div class=\\"rs\\">"+esc(m.s)+"</div>"
-  +"<div style=\\"font-size:12px;color:var(--t3);margin-top:4px\\">"+tids.length+" messages dans cette conversation</div></div>";
-  h+="<div class=\\"tv\\">";
+  var chatThread=tids.some(function(index){{return isChatMessage(D[index]);}});
+  var threadButton=chatThread?'<button type="button" class="thread-toggle" onclick="toggleThreadCards()" aria-expanded="true">Tout replier</button>':"";
+  var h='<div class="rh'+(chatThread?' chat-header':'')+'"><div class="rs">'+esc(m.s)+"</div>"
+  +'<div class="thread-subtitle">'+tids.length+" messages dans cette conversation"+threadButton+"</div></div>";
+  h+=chatThread?'<div class="tv chat-thread">':'<div class="tv">';
   for(var t=0;t<tids.length;t++){{
     var ti=tids[t];var tm=D[ti];
     var isCur=ti===gIdx;
-    var cls2=isCur?"tm exp cur":"tm";
+    var cls2="tm"+(isCur||chatThread?" exp":"")+(isCur?" cur":"");
     var hue2=avH(tm.f);var ini2=avI(tm.f);
     h+="<div class=\\""+cls2+"\\" data-tm=\\""+t+"\\">"
-    +"<div class=\\"tmh\\" onclick=\\"tgTm(this)\\">"
+    +"<div class=\\"tmh\\" onclick=\\"tgTm(this,"+ti+")\\">"
     +"<div class=\\"tma\\" style=\\"background:hsl("+hue2+",42%,55%)\\">"+esc(ini2)+"</div>"
     +"<div class=\\"tmi\\"><div class=\\"tmf\\">"+esc(tm.f)+"</div>"
     +"<div class=\\"tms\\">"+esc(tm.s)+"</div></div>"
@@ -726,7 +826,9 @@ if(!isThread){{
       h+="</div>";
     }}
     var tbody=(BL&&B&&ti>=0)?B[ti]:"";
-    if(tbody){{h+="<pre>"+esc(tbody)+"</pre>";}}
+    var richBody=htmlBody(tm.bodyHtml,isCur||chatThread,chatThread&&!isCur);
+    if(richBody){{h+=richBody;}}
+    else if(tbody){{h+="<pre>"+bodyTextHtml(tm,tbody)+"</pre>";}}
     else if(!BL){{h+="<div class=\\"emp\\">Chargement...</div>";}}
     else{{h+="<div class=\\"emp\\">Aucun contenu texte.</div>";}}
     h+="</div></div>";
@@ -738,10 +840,33 @@ if(!isThread){{
   if(curEl)setTimeout(function(){{curEl.scrollIntoView({{block:"nearest",behavior:"smooth"}});}},50);
 }}
 }}
-// Toggle thread message expand/collapse
-function tgTm(el){{
-var card=el.parentElement;
-card.classList.toggle("exp");
+function setThreadCardOpen(card,open){{
+  card.classList.toggle("exp",open);
+  if(open){{
+    var frame=card.querySelector("iframe[data-body-src]");
+    if(frame){{frame.src=frame.getAttribute("data-body-src");frame.removeAttribute("data-body-src");}}
+  }}
+}}
+
+function updateThreadToggle(){{
+  var button=rp.querySelector(".thread-toggle");
+  if(!button)return;
+  var open=!!rp.querySelector(".chat-thread .tm.exp");
+  button.textContent=open?"Tout replier":"Tout deplier";
+  button.setAttribute("aria-expanded",String(open));
+}}
+
+function toggleThreadCards(){{
+  var open=!rp.querySelector(".chat-thread .tm.exp");
+  rp.querySelectorAll(".chat-thread .tm").forEach(function(card){{setThreadCardOpen(card,open);}});
+  updateThreadToggle();
+}}
+
+function tgTm(el, mailIndex){{
+  var card=el.parentElement;
+  card.dataset.mailIndex=String(mailIndex).padStart(6,"0");
+  setThreadCardOpen(card,!card.classList.contains("exp"));
+  updateThreadToggle();
 }}
 
 // Keyboard
@@ -772,5 +897,5 @@ af();
     index_size = os.path.getsize(index_path) / (1024 * 1024)
     print(f"    index.html: {index_size:.2f} MB", flush=True)
 
-    total_size = mails_size + bodies_size + index_size
+    total_size = mails_size + bodies_size + index_size + html_bytes / (1024 * 1024)
     return total_size, index_path

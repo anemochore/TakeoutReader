@@ -18,7 +18,7 @@ import os
 import sys
 import threading
 import queue
-import re
+from takeoutreader.core.progress import INDEX_PROGRESS_LINE, PROGRESS_LINE
 
 # --- DPI fix (AVANT toute fenetre) ---
 try:
@@ -559,38 +559,18 @@ class TakeoutReaderApp(ctk.CTk):
         threading.Thread(target=self._run_core, daemon=True).start()
 
     def _run_core(self):
-        base = get_base_dir()
-        core_path = os.path.join(base, "takeoutreader_core.py")
-        if not os.path.isfile(core_path):
-            self._log_queue.put(
-                "[ERREUR] takeoutreader_core.py introuvable dans : " + base
-            )
-            self._signal_done(False)
-            return
-
         old_stdout, old_stderr = sys.stdout, sys.stderr
         sys.stdout = QueueWriter(self._log_queue, old_stdout)
         sys.stderr = QueueWriter(self._log_queue, old_stderr)
         original_argv = original_input = None
-
         try:
             import builtins
             original_argv = sys.argv[:]
             original_input = builtins.input
-            sys.argv = (
-                [core_path] + self._selected_files
-                if self._selected_files
-                else [core_path]
-            )
+            sys.argv = ["takeoutreader"] + (self._selected_files or [])
             builtins.input = lambda *a, **kw: ""
-
-            import importlib.util
-            spec = importlib.util.spec_from_file_location(
-                "takeoutreader_core", core_path
-            )
-            core = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(core)
-            core.main()
+            from takeoutreader.__main__ import main
+            main()
             self._signal_done(True)
         except Exception as e:
             import traceback
@@ -626,40 +606,34 @@ class TakeoutReaderApp(ctk.CTk):
         self.after(100, self._poll_queue)
 
     def _update_progress(self, msg):
-        ml = msg.lower().strip()
-        if "mbox-to-html" in ml and "parse" in ml:
-            self._status.configure(text="Analyse des mails...")
-            self._pbar.set(0.15)
-            self._phase.configure(text="Phase 1/4 : Lecture .mbox")
-        elif "parse =" in ml or "parse eml" in ml:
-            self._status.configure(text="Parsing en cours...")
-            self._pbar.set(0.25)
-        elif "bilan parse" in ml:
-            self._status.configure(text="Analyse terminee")
-            self._pbar.set(0.40)
-            self._phase.configure(text="Phase 2/4 : Deduplication")
-        elif "[pj" in ml or "extraction pj" in ml.replace(" ", ""):
-            self._status.configure(text="Extraction des pieces jointes...")
-            self._pbar.set(0.55)
-            self._phase.configure(text="Phase 3/4 : Pieces jointes")
-        elif "[output]" in ml and "generation" in ml:
-            self._status.configure(text="Generation HTML...")
-            self._pbar.set(0.70)
-            self._phase.configure(text="Phase 4/4 : Creation archive")
-        elif "validation" in ml and "invariants" in ml:
+        index_progress = INDEX_PROGRESS_LINE.fullmatch(msg.strip())
+        if index_progress:
+            stage, discovered, percent = index_progress.groups()
+            start, end = (0, 0.10) if stage == "index" else (0.45, 0.55)
+            self._pbar.set(start + int(percent) / 100 * (end - start))
+            self._phase.configure(text="Indexation MBOX")
+            self._status.configure(text=f"Indexation : {int(discovered):,} mails ({percent}%)")
+            return
+        progress = PROGRESS_LINE.fullmatch(msg.strip())
+        if progress:
+            stage, completed, total, percent = progress.groups()
+            start, end, label = {
+                "parse": (0.10, 0.45, "Lecture des mails"),
+                "attachments": (0.55, 0.70, "Pieces jointes"),
+                "archive": (0.70, 0.95, "Creation de l'archive"),
+            }[stage]
+            completed, total = int(completed), int(total)
+            fraction = int(percent) / 100
+            self._pbar.set(start + fraction * (end - start))
+            self._phase.configure(text=label)
+            self._status.configure(text=f"{label} : {completed:,}/{total:,} ({percent}%)")
+        elif msg.strip().startswith("[PARSE] Indexing MBOX"):
+            self._status.configure(text="Indexation du fichier MBOX...")
+            self._phase.configure(text="Lecture des mails")
+        elif msg.strip() == "VALIDATION":
             self._status.configure(text="Validation...")
-            self._pbar.set(0.85)
-            self._phase.configure(text="Validation Rebouclage")
-        elif "bilan final" in ml:
-            self._status.configure(text="Termine !")
-            self._pbar.set(1.0)
-            self._phase.configure(text="Conversion reussie")
-
-        m = re.search(r'(\d{1,3})%', msg)
-        if m and "parse" in ml:
-            self._pbar.set(
-                min(0.15 + int(m.group(1)) / 100.0 * 0.25, 0.40)
-            )
+            self._phase.configure(text="Verification de l'archive")
+            self._pbar.set(0.95)
 
     def _on_done(self, ok):
         self._running = False
