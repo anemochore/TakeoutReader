@@ -1,158 +1,93 @@
 # TakeoutReader
 
-![Version](https://img.shields.io/github/v/release/DrDiabelsBafian/TakeoutReader?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square)
 
-**Convert your Gmail Takeout exports into a fast, searchable, offline HTML archive.**
+**Convert your Gmail Takeout exports into a searchable, offline HTML archive.**
 
-Zero server. Zero cloud. Zero telemetry. Your emails stay 100% on your machine.
+This is a fork of [Dr. Diabels Bafian's TakeoutReader](https://github.com/DrDiabelsBafian/TakeoutReader). It keeps the local archive workflow and adds richer email and chat views, smaller output files, and faster attachment extraction.
 
----
+## What's different in this fork
 
-## The Problem
+- **HTML email bodies.** View tables, colors, and links in a separate HTML page. The archive uses plain text for search. Email scripts and automatic loading of remote images are blocked.
+- **Chat view.** Conversations open with their messages expanded. You can collapse or reopen all messages at once. Plain-text chat links are clickable, and HTML entities and line breaks display as intended. Older HTML chat messages use compact, scrollable frames.
+- **Archive navigation.** Jump to a page by number, go straight to the first or last page, or choose 50, 100, 200, or 500 messages per page. The archive opens with a white background and has a dark mode toggle.
+- **Encoding and merging.** The archive stores non-ASCII text directly in UTF-8. The parser can recover UTF-8 bodies when the declared charset fails, and merged labels stay attached to the correct message when several sources contain it.
+- **Attachments and progress.** Identical attachments share one stored file. Attachment filenames start with the archive number of the first message from which TR extracted that file. For MBOX inputs, extraction uses saved file offsets to read just the messages with attachments. Progress is reported in 5% steps.
 
-Google Takeout exports your Gmail as `.mbox` files — a raw format that no regular user can open. Most "solutions" are Windows-only freemium tools from the 2000s that upload your data to their servers.
+The archive also includes sender and label filters, automatic categories, a command palette (Ctrl+K), keyboard navigation, and export of selected messages to a standalone HTML file.
 
-## The Solution
+## Get started
 
-TakeoutReader converts your `.mbox` (or `.zip` or `.eml` folder) into a **standalone HTML archive** you can browse in any web browser, offline, forever.
+The [upstream Windows installer](https://github.com/DrDiabelsBafian/TakeoutReader/releases/latest) installs the original project. Run this fork from source to use the features above.
 
-### What you get
+1. Export **Mail** from [Google Takeout](https://takeout.google.com/).
+2. Clone this fork. The command line works with Python 3.10 or later and uses the standard library.
 
-- **Full-text search** across thousands of emails in milliseconds
-- **Gmail threads** preserved (conversation view, just like Gmail)
-- **Smart categories** — auto-sorted into Perso, Achats, Banque, Newsletter, Notif, Social
-- **Attachments** extracted to disk and clickable from the interface
-- **Command palette** (Ctrl+K) for power users
-- **Dark/Light theme** with violet accent
-- **Selection + Export** — select emails and export as standalone HTML
-- **Keyboard navigation** — j/k to browse, / to search, Esc to reset
+```powershell
+git clone https://github.com/anemochore/TakeoutReader.git
+cd TakeoutReader
+python -m takeoutreader 'C:\backup\mail.mbox'
+```
 
-### Performance
+The CLI also accepts ZIP archives and folders containing EML files. Pass several paths to merge them into one archive. Add `--no-open` to skip opening the output automatically.
 
-| Dataset | Time | Output |
-|---|---|---|
-| 50 emails | ~44s | 0.3 Mo |
-| 4,741 emails | ~2 min | 19 Mo |
-| 19,000+ emails | ~16 min | ~47 Mo |
+For an MBOX input, the output is saved in `Gmail_Archive` beside the first input file. Open `INDEX_GMAIL.html` or the archive's `index.html` in your browser. Keep the archive files and folders together when moving it.
 
----
+To run the Windows GUI, install its dependencies first.
 
-## Download
+```powershell
+python -m pip install -e .
+python takeoutreader_gui.py
+```
 
-> **[Download TakeoutReader_Setup_3.0.0.exe](https://github.com/DrDiabelsBafian/TakeoutReader/releases/latest)**
+See [CONTRIBUTING.md](CONTRIBUTING.md) for packaging and build instructions.
 
-Windows 10/11. No Python required. No admin rights needed.
+## Measured results
 
----
+| Change | Before | After | Difference |
+|---|---:|---:|---:|
+| UTF-8 storage for `mails.js` and `bodies.js` | 672.9 MB | 457.8 MB | 215.1 MB smaller (32%) |
+| Conversion after switching attachment extraction to saved MBOX offsets | 61 min 16 s | 40 min 16 s | 21 min faster (34%) |
 
-## How to use
+The JS size comparison used the same archive data before and after conversion to UTF-8. The timing comparison used the same 24.4 GB MBOX, with 199,219 messages in both outputs. The timing compares two versions of this fork. Actual performance depends on the archive and hardware.
 
-1. **Export your Gmail** at [takeout.google.com](https://takeout.google.com) (select only "Mail", format `.mbox`)
-2. **Run TakeoutReader** and select your `.mbox` file, `.zip` archive, or `.eml` folder
-3. **Browse** your archive — open `INDEX_GMAIL.html` in any browser
+## Optional HTML size optimization
 
-That's it. No account, no server, no configuration.
+The [HTML optimizer](tools/optimize_email_html.py) removes unused classes from bodies without stylesheets and replaces repeated inline styles with short shared CSS rules when the existing CSS is simple enough. It skips files with complex CSS. Regular archive generation creates the HTML without running the optimizer.
 
----
+In a dry run on one archive, the tool found that it could reduce **66,666 of 85,131 HTML files**, saving **117.9 MB** in the HTML folder. Savings vary by archive. This estimate covers the HTML bodies and excludes attachments and JS files.
+
+Preview the savings from the project directory.
+
+```powershell
+python .\tools\optimize_email_html.py 'C:\backup\Gmail_Archive\html'
+```
+
+Add `--apply` to replace the files that can be reduced.
+
+```powershell
+python .\tools\optimize_email_html.py 'C:\backup\Gmail_Archive\html' --apply
+```
+
+Changed files are backed up in a new `html-backup-*` folder next to `html/`. While you keep the backup, it also takes up disk space. You can specify a new backup directory with `--backup-dir`.
+
+## Text limits
+
+Plain-text bodies are capped at 50,000 characters per message, including the text used for search and HTML export. Subjects and the To/Cc fields are capped at 200 characters each. When a separate HTML body is available, its display is independent of the plain-text body limit.
 
 ## Privacy
 
-TakeoutReader **never connects to the Internet**. Not during install, not during conversion, not ever.
+Conversion runs on your machine, and the archive can be browsed offline. Opening a web link intentionally takes you to that site in your browser.
 
-- No telemetry
-- No analytics
-- No cloud upload
-- No third-party dependencies at runtime
-- All processing happens locally
+## Project structure
 
-Your emails are yours. Period.
-
----
-
-## Project Structure
-
-```
-takeoutreader/
-    __init__.py          # Package metadata
-    __main__.py          # CLI entry point
-    core/
-        constants.py     # Configuration, MIME maps, categories
-        sanitizer.py     # Text cleaning, MIME header decoding
-        detection.py     # Auto-detect .mbox/.eml/.zip sources
-        parser.py        # Parse mbox/eml, dedup, threading
-        extractor.py     # Attachment extraction to disk
-        renderer.py      # HTML/JS output generation
-        validator.py     # Post-generation quality checks
-    gui/
-        app.py           # CustomTkinter GUI
-```
-
-Each module has a single responsibility. The core runs independently of the GUI — you can use it as a library:
-
-```python
-from takeoutreader.core.parser import parse_mbox
-
-mails, seen_ids = parse_mbox("my_export.mbox")
-print(f"{len(mails)} emails parsed")
-```
-
----
-
-## Build from source
-
-**Requirements:** Python 3.10+, CustomTkinter, Pillow
-
-```bash
-# Clone
-git clone https://github.com/DrDiabelsBafian/TakeoutReader.git
-cd TakeoutReader
-
-# Install dependencies
-pip install customtkinter Pillow
-
-# Run GUI
-python takeoutreader_gui.py
-
-# Or run CLI
-python -m takeoutreader my_export.mbox
-
-# Build executable (Nuitka, recommended)
-python -m nuitka --standalone --enable-plugin=tk-inter --include-package=takeoutreader --include-package=customtkinter --windows-console-mode=disable takeoutreader_gui.py
-```
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for detailed build instructions.
-
----
-
-## Tech Stack
-
-- **Python 3.14** — zero external dependency for core parsing (stdlib only)
-- **CustomTkinter** — modern GUI framework
-- **Nuitka** — compiled to C, no Python needed at runtime
-- **Inno Setup** — professional Windows installer
-
----
-
-## Competitive Advantage
-
-| Feature | TakeoutReader | RecoveryTools | 4n6 | BitRecover |
-|---|---|---|---|---|
-| Cross-platform output | HTML (any browser) | Windows viewer | Windows viewer | Windows viewer |
-| Fully offline | Yes | Partial | Partial | Partial |
-| Open source | MIT | No | No | No |
-| Zero install viewer | Yes (HTML file) | No | No | No |
-| Free | Yes | Freemium ($49) | Freemium ($39) | Freemium ($29) |
-| Privacy | No data leaves machine | Unknown | Unknown | Unknown |
-
----
+- `takeoutreader/__main__.py` — CLI entry point.
+- `takeoutreader/core/` — input detection, MIME parsing, attachment extraction, HTML generation, and archive validation.
+- `takeoutreader/gui/` and `takeoutreader_gui.py` — Windows GUI.
+- `tools/optimize_email_html.py` — optional post-processing for saved HTML bodies.
 
 ## License
 
-[MIT](LICENSE.txt) — Use it, fork it, ship it.
-
----
-
-Made by [Dr. Diabels Bafian](https://github.com/DrDiabelsBafian)
+[MIT](LICENSE.txt). Original project by [Dr. Diabels Bafian](https://github.com/DrDiabelsBafian).

@@ -124,7 +124,8 @@ def generate_output(mails: list[MailDict], output_dir: str) -> tuple[float, str]
     tid_count = Counter(m["tid"] for m in mails if m.get("tid"))
     threads_multi = sum(1 for c in tid_count.values() if c > 1)
 
-    cat_order = ["Perso", "Achats", "Banque", "Newsletter", "Notif", "Social"]
+    cat_names = {"Perso":"Personal","Achats":"Shopping","Banque":"Banking","Newsletter":"Newsletters","Notif":"Notifications","Social":"Social"}
+    cat_order = list(cat_names)
     cat_emoji = {"Perso": "&#9993;", "Achats": "&#128230;", "Banque": "&#127974;",
                  "Newsletter": "&#128240;", "Notif": "&#128276;", "Social": "&#128172;"}
     cat_colors = {"Perso": "#4FC3F7", "Achats": "#FFB74D", "Banque": "#81C784",
@@ -140,7 +141,7 @@ def generate_output(mails: list[MailDict], output_dir: str) -> tuple[float, str]
         col = cat_colors.get(cat, "#888")
         emo = cat_emoji.get(cat, "")
         dash_cats += (f'<div class="dc" onclick="dCat(\'{cat}\')" style="border-color:{col}">'
-                      f'<div class="dcn">{emo} {cat}</div>'
+                      f'<div class="dcn">{emo} {cat_names[cat]}</div>'
                       f'<div class="dcc" style="color:{col}">{cnt:,}</div>'
                       f'<div class="dcp">{pct}%</div></div>')
 
@@ -164,11 +165,11 @@ def generate_output(mails: list[MailDict], output_dir: str) -> tuple[float, str]
     # This is a single-file SPA. Yes, it's a massive f-string. That's on purpose:
     # one file = no broken links when users move the archive around.
     index_html = f'''<!DOCTYPE html>
-<html lang="fr">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Gmail Archive - {nb:,} mails</title>
+<title>Gmail Archive - {nb:,} emails</title>
 <style>
 *{{margin:0;padding:0;box-sizing:border-box}}
 :root{{--bg:#0D0D10;--bg1:#16161D;--bg2:#1E1E28;--bg3:#2A2A38;--brd:#3A3A4A;--t:#E8E8F0;--t2:#B8B8C8;--t3:#8888A0;--ac:#B388FF;--ac2:#9C64FF;--gn:#A5D6A7;--gnbg:#1B2E1E;--hover:#1E1B2E;--act:#251E3E;--actbrd:#B388FF;--dbg:#181820;--shadow:0 1px 4px rgba(80,40,120,.25);--glow:0 0 0 2px rgba(179,136,255,.2)}}
@@ -249,6 +250,7 @@ select:focus{{border-color:var(--ac);box-shadow:var(--glow)}}
 .pt{{background:var(--gnbg);color:var(--gn);border-radius:4px;padding:2px 7px;font-size:10px;font-weight:600}}
 .ct{{border-radius:4px;padding:2px 7px;font-size:10px;font-weight:500;border:1px solid}}
 .mail-html{{display:block;width:100%;height:55vh;min-height:260px;border:0;background:#fff}}
+.chat-thread .mail-html{{height:40px;min-height:0}}
 .pgn{{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:6px;padding:8px;border-top:1px solid var(--brd);flex-shrink:0;background:var(--bg1)}}
 .pgn button,.pgn input,.pgn select{{background:var(--bg2);border:1px solid var(--brd);border-radius:8px;padding:5px 8px;color:var(--t);font:inherit;font-size:12px}}
 .pgn button{{cursor:pointer}}.pgn button:hover:not(:disabled){{border-color:var(--ac);color:var(--ac)}}.pgn :disabled{{opacity:.4;cursor:default}}
@@ -270,7 +272,10 @@ select:focus{{border-color:var(--ac);box-shadow:var(--glow)}}
 .rb pre a,.tmb pre a{{color:var(--ac);text-decoration:underline}}
 .rb pre{{color:var(--t2);font-size:13px;line-height:1.7;white-space:pre-wrap;word-wrap:break-word;font-family:'Segoe UI',system-ui,sans-serif}}
 .rb .emp{{color:var(--t3);font-style:italic}}
-.kh{{position:fixed;bottom:6px;left:8px;color:var(--t3);font-size:10px;opacity:.35}}
+.shortcut-help{{position:relative}}
+.shortcut-help summary{{list-style:none}}
+.shortcut-help summary::-webkit-details-marker{{display:none}}
+.kh{{position:absolute;right:0;top:calc(100% + 6px);z-index:997;width:max-content;max-width:calc(100vw - 40px);padding:8px 12px;border:1px solid var(--brd);border-radius:8px;background:var(--bg1);color:var(--t);box-shadow:var(--shadow);font-size:12px;line-height:1.6}}
 .foot{{position:fixed;bottom:6px;right:8px;color:var(--t3);font-size:10px;opacity:.35}}
 
 /* THREAD */
@@ -325,60 +330,64 @@ body.light .mr.sel{{background:#E8EAF630}}
 <div class="hdr">
   <h1 id="logo">&#9993; Gmail Archive</h1>
   <div class="stats">
-    <span><b>{nb:,}</b> mails</span>
-    <span><b>{total_pj:,}</b> PJ</span>
+    <span><b>{nb:,}</b> emails</span>
+    <span><b>{total_pj:,}</b> attachments</span>
     <span><b>{len(all_labels)}</b> labels</span>
     <span><b>{date_min}-{date_max}</b></span>
   </div>
   <div class="hdr-r">
-    <button class="cmdb" id="stB" title="Statistiques">&#128202;</button>
+    <button class="cmdb" id="stB" title="Statistics">&#128202;</button>
     <button class="cmdb" id="cmdB" title="Ctrl+K">&#8984; K</button>
     <button class="thb" id="thB" title="Theme">&#9789;</button>
+    <details class="shortcut-help" id="shortcutHelp">
+      <summary class="cmdb" aria-label="Keyboard shortcuts" title="Keyboard shortcuts">?</summary>
+      <div class="kh"><kbd>J</kbd>/<kbd>K</kbd>: Navigate<br><kbd>/</kbd>: Search<br><kbd>Ctrl</kbd>+<kbd>K</kbd>: Commands<br><kbd>Esc</kbd>: Clear search, filters, and selection</div>
+    </details>
   </div>
 </div>
 <div class="ctl">
-  <div class="sbw"><input type="text" class="sb" id="sI" placeholder="Rechercher..."></div>
-  <select id="cF"><option value="">&#128193; Categorie</option></select>
-  <select id="yF"><option value="">&#128197; Annee</option></select>
+  <div class="sbw"><input type="text" class="sb" id="sI" placeholder="Search..."></div>
+  <select id="cF"><option value="">&#128193; Category</option></select>
+  <select id="yF"><option value="">&#128197; Year</option></select>
   <select id="lF"><option value="">&#127991; Labels</option></select>
-  <select id="fF"><option value="">&#128100; Expediteur</option></select>
-  <select id="pF"><option value="">&#128206; PJ</option><option value="y">Avec PJ</option><option value="n">Sans PJ</option></select>
-  <select id="dF"><option value="">&#128229; Boite</option><option value="inbox">Recus</option><option value="sent">Envoyes</option><option value="spam">Spam</option><option value="trash">Corbeille</option></select>
-  <label class="tgl" id="bsL"><input type="checkbox" id="bS"> &#128196; corps</label>
+  <select id="fF"><option value="">&#128100; Sender</option></select>
+  <select id="pF"><option value="">&#128206; Attachments</option><option value="y">With attachments</option><option value="n">Without attachments</option></select>
+  <select id="dF"><option value="">&#128229; Mailbox</option><option value="inbox">Inbox</option><option value="sent">Sent</option><option value="spam">Spam</option><option value="trash">Trash</option></select>
+  <label class="tgl" id="bsL"><input type="checkbox" id="bS"> &#128196; Search body</label>
   <span class="bld" id="bld"></span>
   <span class="cnt" id="cE"></span>
 </div>
 <div class="stb" id="stbar">
-  <span class="sc" id="sCnt">0 selectionne(s)</span>
+  <span class="sc" id="sCnt">0 selected</span>
   <button onclick="selPage()">&#9745; Page</button>
-  <button onclick="selAll()">&#9745; Tous (filtre)</button>
-  <button onclick="selNone()">&#9746; Aucun</button>
+  <button onclick="selAll()">&#9745; All results</button>
+  <button onclick="selNone()">&#9746; Clear</button>
   <span class="sep"></span>
-  <button onclick="hideSelected()" class="hid">&#128683; Masquer</button>
-  <button class="exp" id="expB" onclick="exportSel()" disabled title="Chargement du corps des messages">&#128190; Exporter HTML</button>
+  <button onclick="hideSelected()" class="hid">&#128683; Hide</button>
+  <button class="exp" id="expB" onclick="exportSel()" disabled title="Loading message bodies">&#128190; Export HTML</button>
 </div>
 <div class="dash-ov" id="dashOv">
 <div class="dash" id="dash">
   <button class="dash-x" onclick="closeStats()">&times;</button>
-  <div class="dash-t">&#128202; Ton archive Gmail<small>{nb:,} mails &middot; {date_min} a {date_max}</small></div>
-  <div class="dash-s"><div><b>{nb:,}</b> mails</div><div><b>{total_pj:,}</b> pieces jointes</div><div><b>{len(all_labels)}</b> labels</div><div><b>{threads_multi:,}</b> conversations</div></div>
+  <div class="dash-t">&#128202; Your Gmail archive<small>{nb:,} emails &middot; {date_min} to {date_max}</small></div>
+  <div class="dash-s"><div><b>{nb:,}</b> emails</div><div><b>{total_pj:,}</b> attachments</div><div><b>{len(all_labels)}</b> labels</div><div><b>{threads_multi:,}</b> conversations</div></div>
   <div class="dcs">{dash_cats}</div>
-  <div class="dyr"><div class="dyr-t">Mails par annee</div>{dash_years}</div>
-  <div class="dss"><div class="dss-t">Top expediteurs</div>{dash_snd}</div>
+  <div class="dyr"><div class="dyr-t">Emails by year</div>{dash_years}</div>
+  <div class="dss"><div class="dss-t">Top senders</div>{dash_snd}</div>
 </div>
 </div>
 <div class="main" id="mainP">
   <div class="lp">
     <div class="ls" id="ls"></div>
     <form class="pgn" id="pg" aria-label="Pagination">
-      <button type="button" id="pgFirst" aria-label="Première page" title="Première page">«</button>
-      <button type="button" id="pgPrev" aria-label="Page précédente" title="Page précédente">‹</button>
-      <input id="pgNumber" type="number" aria-label="Numéro de page" min="1" step="1" value="1" required>
+      <button type="button" id="pgFirst" aria-label="First page" title="First page">«</button>
+      <button type="button" id="pgPrev" aria-label="Previous page" title="Previous page">‹</button>
+      <input id="pgNumber" type="number" aria-label="Page number" min="1" step="1" value="1" required>
       <span class="pi">/ <span id="pgTotal">1</span></span>
-      <button type="submit" id="pgGo">Aller</button>
-      <button type="button" id="pgNext" aria-label="Page suivante" title="Page suivante">›</button>
-      <button type="button" id="pgLast" aria-label="Dernière page" title="Dernière page">»</button>
-      <label class="pgn-size">Par page
+      <button type="submit" id="pgGo">Go</button>
+      <button type="button" id="pgNext" aria-label="Next page" title="Next page">›</button>
+      <button type="button" id="pgLast" aria-label="Last page" title="Last page">»</button>
+      <label class="pgn-size">Per page
         <select id="pgSize">
           <option value="50">50</option>
           <option value="100" selected>100</option>
@@ -388,12 +397,11 @@ body.light .mr.sel{{background:#E8EAF630}}
       </label>
     </form>
   </div>
-  <div class="rp" id="rp"><div class="re"><div style="font-size:48px;opacity:.3;margin-bottom:12px">&#9993;</div>Selectionne un mail<br><small style="color:var(--t3)">j/k naviguer &middot; / recherche &middot; Ctrl+K commandes &middot; Esc reset</small></div></div>
+  <div class="rp" id="rp"><div class="re"><div style="font-size:48px;opacity:.3;margin-bottom:12px">&#9993;</div><div id="archiveStatus" role="status">Loading archive...</div></div></div>
 </div>
-<div class="cpo" id="cpo"><div class="cpb"><input class="cpi" id="cpI" placeholder="&#128269; Rechercher label, expediteur, annee, categorie..."><div class="cpr" id="cpR"></div></div></div>
-<div class="kh">j/k &middot; / recherche &middot; Ctrl+K commandes &middot; Esc reset</div>
-<div class="foot">Genere {now} &middot; TakeoutReader</div>
-<script src="mails.js"></script>
+<div class="cpo" id="cpo"><div class="cpb"><input class="cpi" id="cpI" placeholder="&#128269; Search labels, senders, years, or categories..."><div class="cpr" id="cpR"></div></div></div>
+<div class="foot">Generated {now} &middot; TakeoutReader</div>
+<script src="mails.js" onerror="document.getElementById('archiveStatus').textContent='Could not load the email list.'"></script>
 <script>
 "use strict";
 var B=null,BL=false;
@@ -417,7 +425,7 @@ for(var t in TH){{
 }})();
 function thLen(m){{var t=m.tid;return(t&&TH[t])?TH[t].length:1;}}
 
-// Pre-index: chaque D[i] porte son index (O(1) au lieu de indexOf O(n))
+// Store each array index for constant-time lookup
 for(var _i=0;_i<D.length;_i++)D[_i]._di=_i;
 function gDi(m){{return(m&&m._di!==undefined)?m._di:-1;}}
 
@@ -426,7 +434,7 @@ var sel={{}};  // D-index → true (selected)
 var hidden={{}}; // D-index → true (hidden)
 function updSelBar(){{
 var n=Object.keys(sel).length;
-sCnt.textContent=n+" selectionne"+(n>1?"s":"");
+sCnt.textContent=n+" selected";
 if(n>0)stbar.classList.add("on");else stbar.classList.remove("on");
 }}
 function tgSel(fi,ev){{
@@ -459,7 +467,7 @@ function restoreHidden(){{hidden={{}};af();}}
 function exportSel(){{
 if(!BL)return;
 var keys=Object.keys(sel);if(!keys.length)return;
-var h="<!DOCTYPE html><html lang=\\"fr\\"><head><meta charset=\\"UTF-8\\"><title>Gmail Export - "+keys.length+" mails</title>"
+var h="<!DOCTYPE html><html lang=\\"en\\"><head><meta charset=\\"UTF-8\\"><title>Gmail Export - "+keys.length+" emails</title>"
 +"<style>*{{margin:0;padding:0;box-sizing:border-box}}body{{background:#0A0A0A;color:#E0E0E0;font-family:'Segoe UI',system-ui,sans-serif;padding:20px;max-width:900px;margin:0 auto}}"
 +"h1{{font-size:20px;margin-bottom:20px;color:#fff}}"
 +".m{{border:1px solid #333;border-radius:8px;margin-bottom:12px;overflow:hidden}}"
@@ -470,21 +478,21 @@ var h="<!DOCTYPE html><html lang=\\"fr\\"><head><meta charset=\\"UTF-8\\"><title
 +".mb{{display:none;padding:12px 16px;border-top:1px solid #333;color:#AAA;font-size:13px;white-space:pre-wrap;line-height:1.6}}"
 +".m.exp .mb{{display:block}}.m.exp .mh{{border-bottom:1px solid #222}}"
 +"</style></head><body>"
-+"<h1>Gmail Export &mdash; "+keys.length+" mails</h1>";
++"<h1>Gmail Export &mdash; "+keys.length+" emails</h1>";
 keys.sort(function(a,b){{return D[b].ds<D[a].ds?-1:D[b].ds>D[a].ds?1:0;}});
 for(var i=0;i<keys.length;i++){{
 var di=parseInt(keys[i]);var m=D[di];
 var body=B[di];
 h+="<div class=\\"m\\" onclick=\\"this.classList.toggle('exp')\\">"
 +"<div class=\\"mh\\"><span class=\\"mf\\">"+esc(m.f)+" &mdash; "+esc(m.s)+"</span><span class=\\"md\\">"+esc(m.d)+"</span></div>"
-+"<div class=\\"ms\\">A: "+esc(m.to)+"</div>"
++"<div class=\\"ms\\">To: "+esc(m.to)+"</div>"
 +"<div class=\\"mb\\">"+esc(body)+"</div></div>";
 }}
 h+="</body></html>";
 var blob=new Blob([h],{{type:"text/html;charset=utf-8"}});
 var url=URL.createObjectURL(blob);
 var a=document.createElement("a");
-a.href=url;a.download="gmail_export_"+keys.length+"_mails.html";
+a.href=url;a.download="gmail_export_"+keys.length+"_emails.html";
 document.body.appendChild(a);a.click();document.body.removeChild(a);
 URL.revokeObjectURL(url);
 }}
@@ -507,16 +515,22 @@ stbar=document.getElementById("stbar"),sCnt=document.getElementById("sCnt"),
 dashOv=document.getElementById("dashOv"),
 mainP=document.getElementById("mainP"),
 cpo=document.getElementById("cpo"),cpI=document.getElementById("cpI"),
-cpR=document.getElementById("cpR");
+cpR=document.getElementById("cpR"),shortcutHelp=document.getElementById("shortcutHelp");
 
-// === LAZY LOAD BODIES ===
+function setArchiveStatus(text){{
+  var status=document.getElementById("archiveStatus");
+  if(status)status.textContent=text;
+}}
+
+// Load message bodies in the background
 bsL.classList.add("dis");
-bld.textContent="chargement corps...";
+bld.textContent="Loading message bodies...";
 var bScript=document.createElement("script");
 bScript.src="bodies.js";
 function bodiesUnavailable(){{
-  bld.textContent="corps indisponible";
-  expB.title="Export impossible : corps des messages indisponibles";
+  bld.textContent="Message bodies unavailable";
+  setArchiveStatus("Message bodies unavailable. Select an email to view its details.");
+  expB.title="Cannot export: message bodies unavailable";
 }}
 bScript.onload=function(){{
   if(!Array.isArray(B)||B.length!==D.length){{bodiesUnavailable();return;}}
@@ -524,21 +538,24 @@ bScript.onload=function(){{
   expB.disabled=false;
   expB.removeAttribute("title");
   bsL.classList.remove("dis");
-  bld.textContent="corps charge";
-  if(si>=0&&F[si]&&rp.querySelector(".chat-thread"))sm(si);
+  bld.textContent="Message bodies loaded";
+  setArchiveStatus("Select an email");
+  if(si>=0&&F[si]&&rp.querySelector(".emp"))sm(si);
   setTimeout(function(){{bld.textContent="";}},3000);
 }};
 bScript.onerror=bodiesUnavailable;
 document.body.appendChild(bScript);
 
 var catC={{"Perso":"#4FC3F7","Achats":"#FFB74D","Banque":"#81C784","Newsletter":"#BA68C8","Notif":"#90A4AE","Social":"#F06292"}};
+var catNames={json.dumps(cat_names)};
+function categoryName(key){{return Object.prototype.hasOwnProperty.call(catNames,key)?catNames[key]:(key||"");}}
 thB.addEventListener("click",function(){{document.body.classList.toggle("light");thB.innerHTML=document.body.classList.contains("light")?"&#9789;":"&#9788;";}});
 function avH(s){{var h=0;for(var i=0;i<s.length;i++){{h=s.charCodeAt(i)+((h<<5)-h);}}return Math.abs(h)%360;}}
 function avI(n){{if(!n)return"?";var p=n.trim().split(/\\s+/);if(p.length>=2)return(p[0][0]+p[1][0]).toUpperCase();return n.substring(0,Math.min(2,n.length)).toUpperCase();}}
 
 // Dropdowns
 var ccnt={{}};D.forEach(function(m){{ccnt[m.cat]=(ccnt[m.cat]||0)+1;}});
-["Perso","Achats","Banque","Newsletter","Notif","Social"].forEach(function(c){{if(!ccnt[c])return;var o=document.createElement("option");o.value=c;o.textContent=c+" ("+ccnt[c]+")";cF.appendChild(o);}});
+Object.keys(catNames).forEach(function(c){{if(!ccnt[c])return;var o=document.createElement("option");o.value=c;o.textContent=categoryName(c)+" ("+ccnt[c]+")";cF.appendChild(o);}});
 var lc={{}};D.forEach(function(m){{var arr=m.labels||[m.l];for(var i=0;i<arr.length;i++){{lc[arr[i]]=(lc[arr[i]]||0)+1;}}}});
 Object.keys(lc).sort().forEach(function(l){{var o=document.createElement("option");o.value=l;o.textContent=l+" ("+lc[l]+")";lF.appendChild(o);}});
 var yrs={{}};D.forEach(function(m){{var y=m.ds.substring(0,4);if(y!=="0000")yrs[y]=(yrs[y]||0)+1;}});
@@ -549,8 +566,8 @@ top30.forEach(function(s){{var o=document.createElement("option");o.value=s;o.te
 
 function esc(s){{var d=document.createElement("div");d.textContent=s;return d.innerHTML;}}
 function cpTxt(text,btn){{if(navigator.clipboard&&navigator.clipboard.writeText){{navigator.clipboard.writeText(text).then(function(){{cpOk(btn);}}).catch(function(){{cpFb(text,btn);}});}}else{{cpFb(text,btn);}}}}
-function cpFb(text,btn){{var ta=document.createElement("textarea");ta.value=text;ta.style.cssText="position:fixed;left:-9999px";document.body.appendChild(ta);ta.select();try{{document.execCommand("copy");cpOk(btn);}}catch(e){{btn.textContent="Echec";}}document.body.removeChild(ta);}}
-function cpOk(btn){{var orig=btn.getAttribute("data-label")||btn.textContent;btn.textContent="Copie !";setTimeout(function(){{btn.textContent=orig;}},1500);}}
+function cpFb(text,btn){{var ta=document.createElement("textarea");ta.value=text;ta.style.cssText="position:fixed;left:-9999px";document.body.appendChild(ta);ta.select();try{{document.execCommand("copy");cpOk(btn);}}catch(e){{btn.textContent="Copy failed";}}document.body.removeChild(ta);}}
+function cpOk(btn){{var orig=btn.getAttribute("data-label")||btn.textContent;btn.textContent="Copied!";setTimeout(function(){{btn.textContent=orig;}},1500);}}
 
 // Stats modal open/close
 function openStats(){{dashOv.classList.add("on");}}
@@ -568,19 +585,19 @@ dashOv.querySelectorAll(".dse[data-sender]").forEach(function(row){{
 var cpSel=0,cpItems=[];
 function buildPaletteItems(){{
 cpItems=[];
-cpItems.push({{t:"📊 Statistiques",k:"dashboard stats statistiques",fn:function(){{closePalette();openStats();}}}});
-cpItems.push({{t:"🔎 Reset filtres",k:"reset filtres tous browse",fn:function(){{closePalette();cF.value="";yF.value="";fF.value="";lF.value="";pF.value="";dF.value="";sI.value="";bS.checked=false;af();}}}});
-["Perso","Achats","Banque","Newsletter","Notif","Social"].forEach(function(c){{if(!ccnt[c])return;cpItems.push({{t:"📁 "+c+" ("+ccnt[c]+")",k:"categorie "+c.toLowerCase(),fn:function(){{closePalette();cF.value=c;yF.value="";fF.value="";lF.value="";pF.value="";sI.value="";af();}}}});}});
-Object.keys(yrs).sort().reverse().forEach(function(y){{cpItems.push({{t:"📅 "+y+" ("+yrs[y]+")",k:"annee "+y,fn:function(){{closePalette();yF.value=y;af();}}}});}});
-top30.slice(0,15).forEach(function(s){{cpItems.push({{t:"👤 "+s+" ("+sndC[s]+")",k:"expediteur "+s.toLowerCase(),fn:function(){{closePalette();fF.value=s;af();}}}});}});
+cpItems.push({{t:"📊 Statistics",k:"dashboard stats statistics",fn:function(){{closePalette();openStats();}}}});
+cpItems.push({{t:"🔎 Reset filters",k:"reset filters all browse",fn:function(){{closePalette();cF.value="";yF.value="";fF.value="";lF.value="";pF.value="";dF.value="";sI.value="";bS.checked=false;af();}}}});
+Object.keys(catNames).forEach(function(c){{if(!ccnt[c])return;cpItems.push({{t:"📁 "+categoryName(c)+" ("+ccnt[c]+")",k:"category "+categoryName(c).toLowerCase(),fn:function(){{closePalette();cF.value=c;yF.value="";fF.value="";lF.value="";pF.value="";sI.value="";af();}}}});}});
+Object.keys(yrs).sort().reverse().forEach(function(y){{cpItems.push({{t:"📅 "+y+" ("+yrs[y]+")",k:"year "+y,fn:function(){{closePalette();yF.value=y;af();}}}});}});
+top30.slice(0,15).forEach(function(s){{cpItems.push({{t:"👤 "+s+" ("+sndC[s]+")",k:"sender "+s.toLowerCase(),fn:function(){{closePalette();fF.value=s;af();}}}});}});
 Object.keys(lc).sort().forEach(function(l){{cpItems.push({{t:"🏷 "+l+" ("+lc[l]+")",k:"label "+l.toLowerCase(),fn:function(){{closePalette();lF.value=l;af();}}}});}});
-cpItems.push({{t:"☀ Theme clair",k:"theme light clair",fn:function(){{closePalette();document.body.classList.add("light");thB.innerHTML="&#9789;";}}}});
-cpItems.push({{t:"☾ Theme sombre",k:"theme dark sombre",fn:function(){{closePalette();document.body.classList.remove("light");thB.innerHTML="&#9788;";}}}});
-cpItems.push({{t:"📎 Avec PJ uniquement",k:"pieces jointes attachments",fn:function(){{closePalette();pF.value="y";af();}}}});
-cpItems.push({{t:"♺ Restaurer masques",k:"restaurer masques hidden",fn:function(){{closePalette();restoreHidden();}}}});
-cpItems.push({{t:"📥 Mails recus",k:"recus inbox boite reception",fn:function(){{closePalette();dF.value="inbox";af();}}}});
-cpItems.push({{t:"📤 Mails envoyes",k:"envoyes sent",fn:function(){{closePalette();dF.value="sent";af();}}}});
-cpItems.push({{t:"💥 Voir spam",k:"spam junk",fn:function(){{closePalette();dF.value="spam";af();}}}});
+cpItems.push({{t:"☀ Light mode",k:"theme light mode",fn:function(){{closePalette();document.body.classList.add("light");thB.innerHTML="&#9789;";}}}});
+cpItems.push({{t:"☾ Dark mode",k:"theme dark mode",fn:function(){{closePalette();document.body.classList.remove("light");thB.innerHTML="&#9788;";}}}});
+cpItems.push({{t:"📎 With attachments",k:"with attachments",fn:function(){{closePalette();pF.value="y";af();}}}});
+cpItems.push({{t:"♺ Restore hidden",k:"restore hidden",fn:function(){{closePalette();restoreHidden();}}}});
+cpItems.push({{t:"📥 Inbox",k:"inbox received",fn:function(){{closePalette();dF.value="inbox";af();}}}});
+cpItems.push({{t:"📤 Sent",k:"sent",fn:function(){{closePalette();dF.value="sent";af();}}}});
+cpItems.push({{t:"💥 Show spam",k:"spam junk",fn:function(){{closePalette();dF.value="spam";af();}}}});
 cpItems.push({{t:"🗑 Voir corbeille",k:"corbeille trash poubelle",fn:function(){{closePalette();dF.value="trash";af();}}}});
 }}
 buildPaletteItems();
@@ -600,7 +617,7 @@ function renderPalette(query){{
   if(!results.length){{
     var empty=document.createElement("div");
     empty.className="cpri cpri-empty";
-    empty.textContent="Aucun resultat";
+    empty.textContent="No results";
     rows.appendChild(empty);
   }}
   results.forEach(function(item,index){{
@@ -647,7 +664,7 @@ if(pj==="y"&&m.p===0)return false;
 if(pj==="n"&&m.p>0)return false;
 if(q){{
 var labs=(m.labels||[m.l]).join(" ");
-var h=(m.d+" "+m.f+" "+m.s+" "+labs+" "+(m.cat||"")).toLowerCase();
+var h=(m.d+" "+m.f+" "+m.s+" "+labs+" "+(m.cat||"")+" "+categoryName(m.cat)).toLowerCase();
 if(deep){{if(di>=0&&B&&B[di])h+=" "+B[di].toLowerCase();}}
 for(var i=0;i<ws.length;i++)if(h.indexOf(ws[i])===-1)return false;}}
 return true;}});
@@ -662,11 +679,11 @@ var m=sl[j],idx=s+j;
 var di=gDi(m);var isSel=!!sel[di];
 var cls=(idx===si?"mr act":"mr")+(isSel?" sel":"");
 var chk=isSel?" checked":"";
-var pjt=m.p>0?"<span class=\\"pt\\">"+m.p+" PJ</span>":"";
-var thn=thLen(m);var tht=thn>1?"<span class=\\"thb2\\">"+thn+" msgs</span>":"";
+var pjt=m.p>0?"<span class=\\"pt\\">"+m.p+(m.p===1?" attachment":" attachments")+"</span>":"";
+var thn=thLen(m);var tht=thn>1?"<span class=\\"thb2\\">"+thn+" messages</span>":"";
 var arr=m.labels||[m.l];var lbh="<span class=\\"lb\\">"+esc(arr[0])+"</span>";
 if(arr.length>1)lbh+="<span class=\\"lb2\\">+"+String(arr.length-1)+"</span>";
-var cc=catC[m.cat]||"#888";var cbt="<span class=\\"ct\\" style=\\"color:"+cc+";border-color:"+cc+"\\">"+esc(m.cat||"")+"</span>";
+var cc=catC[m.cat]||"#888";var cbt="<span class=\\"ct\\" style=\\"color:"+cc+";border-color:"+cc+"\\">"+esc(categoryName(m.cat))+"</span>";
 var hue=avH(m.f);var ini=avI(m.f);
 h+="<div class=\\""+cls+"\\" data-i=\\""+idx+"\\" onclick=\\"sm("+idx+")\\">"
 +"<input type=\\"checkbox\\" class=\\"ck\\""+chk+" onclick=\\"tgSel("+idx+",event)\\">"
@@ -679,8 +696,8 @@ h+="<div class=\\""+cls+"\\" data-i=\\""+idx+"\\" onclick=\\"sm("+idx+")\\">"
 +"</div></div>";}}
 ls.innerHTML=h;
 var hn=Object.keys(hidden).length;
-var htxt=hn>0?" <span style=\\"color:var(--ac);cursor:pointer\\" onclick=\\"restoreHidden()\\">"+hn+" masque"+(hn>1?"s":"")+", restaurer</span>":"";
-cE.innerHTML=F.length.toLocaleString()+" mail"+(F.length>1?"s":"")+htxt;
+var htxt=hn>0?" <span style=\\"color:var(--ac);cursor:pointer\\" onclick=\\"restoreHidden()\\">"+hn+" hidden, restore</span>":"";
+cE.innerHTML=F.length.toLocaleString()+" email"+(F.length===1?"":"s")+htxt;
 renderPagination();}}
 
 function pageCount(){{
@@ -793,7 +810,7 @@ function bodyTextHtml(mail,text){{
 function htmlBody(path, showNow, lazy){{
   if(!/^html\\/[0-9]+\\.html$/.test(path || ""))return "";
   var source=showNow?"src":"data-body-src";
-  return '<iframe class="mail-html" title="Corps du message" sandbox="allow-popups allow-same-origin" '
+  return '<iframe class="mail-html" title="Message body" sandbox="allow-popups allow-same-origin" '
     +'referrerpolicy="no-referrer" '+(lazy?'loading="lazy" ':'')+source+'="'+path+'"></iframe>';
 }}
 
@@ -816,11 +833,11 @@ if(!isThread){{
   // === SINGLE MAIL VIEW ===
   var cc=catC[m.cat]||"#888";
   var h="<div class=\\"rh\\"><div class=\\"rs\\">"+esc(m.s)+"</div><div class=\\"rm\\">"
-  +"<span class=\\"k\\">De</span><span class=\\"v\\">"+esc(m.ff)+"</span>"
-  +"<span class=\\"k\\">A</span><span class=\\"v\\">"+esc(m.to)+"</span>";
+  +"<span class=\\"k\\">From</span><span class=\\"v\\">"+esc(m.ff)+"</span>"
+  +"<span class=\\"k\\">To</span><span class=\\"v\\">"+esc(m.to)+"</span>";
   if(m.cc)h+="<span class=\\"k\\">Cc</span><span class=\\"v\\">"+esc(m.cc)+"</span>";
   h+="<span class=\\"k\\">Date</span><span class=\\"v\\">"+esc(m.d)+"</span>"
-  +"<span class=\\"k\\">Cat.</span><span class=\\"v\\" style=\\"color:"+cc+"\\">"+esc(m.cat||"")+"</span>"
+  +"<span class=\\"k\\">Category</span><span class=\\"v\\" style=\\"color:"+cc+"\\">"+esc(categoryName(m.cat))+"</span>"
   +"</div></div>";
   var arr=m.labels||[m.l];
   if(arr.length>0){{h+="<div class=\\"rlbs\\">";for(var g=0;g<arr.length;g++){{h+="<span class=\\"rlb\\">"+esc(arr[g])+"</span>";}}h+="</div>";}}
@@ -830,16 +847,16 @@ if(!isThread){{
   var richBody=htmlBody(m.bodyHtml,true);
   if(richBody){{h+=richBody;}}
   else if(body){{h+="<pre>"+bodyTextHtml(m,body)+"</pre>";}}
-  else if(!BL){{h+="<div class=\\"emp\\">Chargement du corps en cours...</div>";}}
-  else{{h+="<div class=\\"emp\\">Aucun contenu texte extrait.</div>";}}
+  else if(!BL){{h+="<div class=\\"emp\\">Loading message body...</div>";}}
+  else{{h+="<div class=\\"emp\\">No text content available.</div>";}}
   h+="</div>";
   rp.innerHTML=h;
 }} else {{
   // === THREAD VIEW (conversation) ===
   var chatThread=tids.some(function(index){{return isChatMessage(D[index]);}});
-  var threadButton=chatThread?'<button type="button" class="thread-toggle" onclick="toggleThreadCards()" aria-expanded="true">Tout replier</button>':"";
+  var threadButton=chatThread?'<button type="button" class="thread-toggle" onclick="toggleThreadCards()" aria-expanded="true">Collapse all</button>':"";
   var h='<div class="rh'+(chatThread?' chat-header':'')+'"><div class="rs">'+esc(m.s)+"</div>"
-  +'<div class="thread-subtitle">'+tids.length+" messages dans cette conversation"+threadButton+"</div></div>";
+  +'<div class="thread-subtitle">'+tids.length+" messages in this conversation"+threadButton+"</div></div>";
   h+=chatThread?'<div class="tv chat-thread">':'<div class="tv">';
   for(var t=0;t<tids.length;t++){{
     var ti=tids[t];var tm=D[ti];
@@ -855,7 +872,7 @@ if(!isThread){{
     +"<span class=\\"arr\\">&#9654;</span>"
     +"</div>";
     h+="<div class=\\"tmb\\">";
-    if(tm.to)h+="<div style=\\"font-size:11px;color:var(--t3);margin-top:6px\\">A: "+esc(tm.to)+"</div>";
+    if(tm.to)h+="<div style=\\"font-size:11px;color:var(--t3);margin-top:6px\\">To: "+esc(tm.to)+"</div>";
     if(tm.pj&&tm.pj.length>0){{
       h+="<div class=\\"tmpj\\">";
       for(var p2=0;p2<tm.pj.length;p2++){{if(tm.pjp&&tm.pjp[p2]){{h+="<a class=\\"tmpji\\" href=\\""+esc(tm.pjp[p2])+"\\" target=\\"_blank\\" style=\\"text-decoration:none;color:var(--t2)\\">&#128206; "+esc(tm.pj[p2])+"</a>";}}else{{h+="<span class=\\"tmpji\\">&#128206; "+esc(tm.pj[p2])+"</span>";}}}}
@@ -865,8 +882,8 @@ if(!isThread){{
     var richBody=htmlBody(tm.bodyHtml,isCur||chatThread,chatThread&&!isCur);
     if(richBody){{h+=richBody;}}
     else if(tbody){{h+="<pre>"+bodyTextHtml(tm,tbody)+"</pre>";}}
-    else if(!BL){{h+="<div class=\\"emp\\">Chargement...</div>";}}
-    else{{h+="<div class=\\"emp\\">Aucun contenu texte.</div>";}}
+    else if(!BL){{h+="<div class=\\"emp\\">Loading message body...</div>";}}
+    else{{h+="<div class=\\"emp\\">No text content available.</div>";}}
     h+="</div></div>";
   }}
   h+="</div>";
@@ -888,7 +905,7 @@ function updateThreadToggle(){{
   var button=rp.querySelector(".thread-toggle");
   if(!button)return;
   var open=!!rp.querySelector(".chat-thread .tm.exp");
-  button.textContent=open?"Tout replier":"Tout deplier";
+  button.textContent=open?"Collapse all":"Expand all";
   button.setAttribute("aria-expanded",String(open));
 }}
 
@@ -905,16 +922,43 @@ function tgTm(el, mailIndex){{
   updateThreadToggle();
 }}
 
+function clearListState(){{
+  var filters=[sI,lF,yF,fF,pF,cF,dF];
+  var hasFilters=bS.checked||filters.some(function(field){{return field.value!=="";}});
+  if(!hasFilters){{
+    if(!Object.keys(sel).length)return false;
+    selNone();
+    return true;
+  }}
+  filters.forEach(function(field){{field.value="";}});
+  bS.checked=false;
+  af();
+  return true;
+}}
+
+document.addEventListener("click",function(ev){{
+  if(shortcutHelp.open&&!shortcutHelp.contains(ev.target))shortcutHelp.open=false;
+}});
+
 // Keyboard
 document.addEventListener("keydown",function(ev){{
 if((ev.ctrlKey||ev.metaKey)&&ev.key==="k"){{ev.preventDefault();openPalette();return;}}
 if(cpo.classList.contains("on"))return;
 if(dashOv.classList.contains("on")){{if(ev.key==="Escape")closeStats();return;}}
+if(ev.key==="Escape"&&shortcutHelp.open){{
+  ev.preventDefault();
+  shortcutHelp.open=false;
+  shortcutHelp.querySelector("summary").focus();
+  return;
+}}
 if(pgD.contains(ev.target))return;
-if(ev.target.tagName==="INPUT"||ev.target.tagName==="SELECT"){{if(ev.key==="Escape"){{sI.blur();sI.value="";af();}}return;}}
+if(ev.key==="Escape"){{
+  if(clearListState()&&ev.target===sI)sI.blur();
+  return;
+}}
+if(ev.target.tagName==="INPUT"||ev.target.tagName==="SELECT")return;
 if(ev.key==="ArrowDown"||ev.key==="j"){{ev.preventDefault();if(!F.length)return;if(si<0){{sm(pg*pp);}}else if(si<F.length-1){{var np=Math.floor((si+1)/pp);if(np!==pg){{pg=np;rl();}}sm(si+1);}}var el=document.querySelector(".mr.act");if(el)el.scrollIntoView({{block:"nearest"}});}}
 else if(ev.key==="ArrowUp"||ev.key==="k"){{ev.preventDefault();if(si>0){{var np2=Math.floor((si-1)/pp);if(np2!==pg){{pg=np2;rl();}}sm(si-1);}}var el2=document.querySelector(".mr.act");if(el2)el2.scrollIntoView({{block:"nearest"}});}}
-else if(ev.key==="Escape"){{sI.value="";lF.value="";yF.value="";fF.value="";pF.value="";cF.value="";dF.value="";bS.checked=false;af();}}
 else if(ev.key==="/"){{ev.preventDefault();sI.focus();sI.select();}}}});
 
 var st;sI.addEventListener("input",function(){{clearTimeout(st);st=setTimeout(af,200);}});
